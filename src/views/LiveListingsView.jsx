@@ -1,0 +1,793 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Database,
+  Upload,
+  PlusCircle,
+  ExternalLink,
+  Trash2,
+  AlertCircle,
+  CheckCircle2,
+  Search,
+  TrendingDown,
+} from 'lucide-react';
+import TimeSeriesChart from '../components/TimeSeriesChart';
+import { PROPERTY_TYPES } from '../registry/metrics';
+import { fmtCurrency, fmtPct, fmtNumber } from '../utils/mortgage';
+import {
+  buildNeighborhoodLookup,
+  matchNeighborhood,
+  modelListingClosing,
+  parseRedfinCsv,
+} from '../utils/closingModel';
+import { loadNeighborhoodDetail } from '../services/dataClient';
+
+const STORAGE_CUSTOM_KEY = 'sf_housing_custom_listings_v1';
+
+export default function LiveListingsView({
+  summary,
+  neighborhoods,
+  liveDb,
+  propertyType,
+  assumptions,
+}) {
+  const [sourceMode, setSourceMode] = useState('db-active'); // 'db-active' | 'db-drops' | 'db-off' | 'csv'
+  const [nhoodFilter, setNhoodFilter] = useState('ALL');
+  const [searchText, setSearchText] = useState('');
+  const [sortBy, setSortBy] = useState({ key: 'likelyClosingPrice', dir: 'asc' });
+
+  const [csvListings, setCsvListings] = useState([]);
+  const [customListings, setCustomListings] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_CUSTOM_KEY) || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [uploadMsg, setUploadMsg] = useState('');
+  const [error, setError] = useState('');
+  const [dragging, setDragging] = useState(false);
+
+  const [selectedListingId, setSelectedListingId] = useState(null);
+  const [selectedNhoodHistory, setSelectedNhoodHistory] = useState(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [form, setForm] = useState({
+    address: '',
+    neighborhood: 'Noe Valley',
+    propertyType: 'Single Family Residential',
+    listPrice: '1850000',
+    beds: '3',
+    baths: '2.5',
+    sqft: '1900',
+    hoaMonthly: '',
+    overrideSaleToListPct: '',
+    url: '',
+  });
+
+  const fileInputRef = useRef(null);
+  const latestRate = liveDb?.dbStats?.rate30 || summary?.mortgageRates?.latest30 || 7.21;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_CUSTOM_KEY, JSON.stringify(customListings));
+    } catch {}
+  }, [customListings]);
+
+  const nhoodLookup = useMemo(() => buildNeighborhoodLookup(neighborhoods), [neighborhoods]);
+
+  // Select source dataset and run closing-cost modeling across all rows
+  const modeledListings = useMemo(() => {
+    let raw = [];
+    if (sourceMode === 'csv') {
+      raw = [...customListings, ...csvListings];
+    } else if (sourceMode === 'db-off') {
+      raw = liveDb?.offMarketRecent || [];
+    } else {
+      const dbActive = liveDb?.listings || [];
+      raw = [...customListings, ...dbActive];
+    }
+
+    const enriched = raw.map((item) => {
+      const matched = matchNeighborhood(item.neighborhood, item.zip, nhoodLookup);
+      return modelListingClosing(item, matched, summary?.city, latestRate, assumptions);
+    });
+
+    if (sourceMode === 'db-drops') {
+      return enriched.filter((x) => (x.priceDropAmount || 0) > 0);
+    }
+    return enriched;
+  }, [sourceMode, csvListings, customListings, liveDb, nhoodLookup, summary, latestRate, assumptions]);
+
+  // Distinct matched neighborhoods present in current listings for quick dropdown filtering
+  const availableNhoods = useMemo(() => {
+    const counts = new Map();
+    for (const l of modeledListings) {
+      const nm = l.matchedNeighborhoodName || 'San Francisco';
+      counts.set(nm, (counts.get(nm) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [modeledListings]);
+
+  const visibleListings = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    const list = modeledListings.filter((l) => {
+      if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
+      if (nhoodFilter !== 'ALL' && l.matchedNeighborhoodName !== nhoodFilter) return false;
+      if (
+        q &&
+        !l.address.toLowerCase().includes(q) &&
+        !(l.matchedNeighborhoodName || '').toLowerCase().includes(q) &&
+        !(l.zip || '').includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      const av = a[sortBy.key];
+      const bv = b[sortBy.key];
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      return sortBy.dir === 'asc' ? av - bv : bv - av;
+    });
+  }, [modeledListings, propertyType, nhoodFilter, searchText, sortBy]);
+
+  const selectedListing = useMemo(
+    () => visibleListings.find((l) => l.id === selectedListingId) || visibleListings[0] || null,
+    [visibleListings, selectedListingId]
+  );
+
+  // Lazy-load selected listing's neighborhood 5Y closing price curve
+  useEffect(() => {
+    const slug = selectedListing?.matchedSlug;
+    if (!slug) {
+      setSelectedNhoodHistory(null);
+      return;
+    }
+    let active = true;
+    loadNeighborhoodDetail(slug)
+      .then((d) => active && setSelectedNhoodHistory(d))
+      .catch(() => active && setSelectedNhoodHistory(null));
+    return () => {
+      active = false;
+    };
+  }, [selectedListing?.matchedSlug]);
+
+  const handleCsvFile = async (file) => {
+    if (!file) return;
+    setError('');
+    setUploadMsg('');
+    try {
+      const parsed = parseRedfinCsv(await file.text());
+      if (!parsed.length) {
+        throw new Error('No valid listings found. Ensure this is a Redfin "Download All" CSV export.');
+      }
+      setCsvListings(parsed);
+      setSourceMode('csv');
+      setSelectedListingId(parsed[0].id);
+      setUploadMsg(`Imported ${parsed.length} live listings from "${file.name}".`);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleManualSubmit = (e) => {
+    e.preventDefault();
+    const item = {
+      id: `custom-${Date.now()}`,
+      source: 'Manual Entry',
+      address: form.address.trim() || 'Custom SF Listing',
+      neighborhood: form.neighborhood,
+      propertyType: form.propertyType,
+      listPrice: Number(form.listPrice),
+      beds: form.beds ? Number(form.beds) : null,
+      baths: form.baths ? Number(form.baths) : null,
+      sqft: form.sqft ? Number(form.sqft) : null,
+      dom: 0,
+      hoaMonthly: form.hoaMonthly !== '' ? Number(form.hoaMonthly) : null,
+      overrideSaleToListPct: form.overrideSaleToListPct !== '' ? Number(form.overrideSaleToListPct) : null,
+      url: form.url.trim(),
+      status: 'Active',
+    };
+    setCustomListings((prev) => [item, ...prev].slice(0, 30));
+    setSelectedListingId(item.id);
+    setShowAddForm(false);
+    setNhoodFilter('ALL');
+  };
+
+  const toggleSort = (key) => {
+    setSortBy((prev) =>
+      prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }
+    );
+  };
+
+  const listingHistoryChart = useMemo(() => {
+    if (!selectedListing) return null;
+    const pt = selectedListing.propertyType || 'Single Family Residential';
+    const rawSeries =
+      selectedNhoodHistory?.byType?.[pt]?.series ||
+      selectedNhoodHistory?.byType?.['All Residential']?.series ||
+      summary?.city?.byType?.[pt]?.series ||
+      [];
+    const sliced = rawSeries.slice(-60);
+    return {
+      series: [
+        {
+          id: 'nhood-close',
+          label: `${selectedListing.matchedNeighborhoodName} Median Closing (${pt.replace(' Residential', '')})`,
+          color: '#1b6b73',
+          data: sliced.map((d) => ({ date: d.date, value: d.medianSalePrice })),
+        },
+        {
+          id: 'nhood-list',
+          label: 'Neighborhood Median List Price',
+          color: '#76808e',
+          dashed: true,
+          data: sliced.map((d) => ({ date: d.date, value: d.medianListPrice })),
+        },
+      ],
+      referenceLines: [
+        {
+          value: selectedListing.likelyClosingPrice,
+          label: `Likely Close: ${fmtCurrency(selectedListing.likelyClosingPrice, true)}`,
+          color: '#c84b31',
+          dashed: false,
+        },
+        {
+          value: selectedListing.listPrice,
+          label: `Ask: ${fmtCurrency(selectedListing.listPrice, true)}`,
+          color: '#32547d',
+          dashed: true,
+        },
+      ],
+      markers: [
+        {
+          value: selectedListing.likelyClosingPrice,
+          label: 'Est. Close',
+          color: '#c84b31',
+        },
+      ],
+    };
+  }, [selectedListing, selectedNhoodHistory, summary]);
+
+  const dbStats = liveDb?.dbStats;
+
+  return (
+    <div className="stack-lg">
+      {/* Live Daily SQLite Database Telemetry Header */}
+      <section className="card">
+        <div className="card-header" style={{ marginBottom: 14 }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              <span className={`badge ${dbStats?.mode === 'live-db' ? 'badge-good' : 'badge-amber'}`}>
+                <Database size={11} />{' '}
+                {dbStats?.mode === 'live-db' ? 'Live Daily SQLite DB (RentCast MLS)' : 'Demo Seed Mode'}
+              </span>
+              {dbStats?.lastRunDate && (
+                <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                  Last synced: <strong className="mono">{dbStats.lastRunDate}</strong>
+                </span>
+              )}
+            </div>
+            <h2 className="card-title">Live SF Listings &amp; Likely Closing Cost Analyzer</h2>
+            <p className="card-subtitle">
+              Updated once daily via GitHub Actions (1 API call/day into SQLite). Every listing is adjusted by its
+              neighborhood &amp; home-type Redfin Sale-to-List ratio to project <strong>likely closing price</strong>,
+              cash to close, and monthly PITI at {latestRate.toFixed(2)}%.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="btn-add-manual-listing"
+            className="btn btn-primary"
+            onClick={() => setShowAddForm((v) => !v)}
+          >
+            <PlusCircle size={14} /> {showAddForm ? 'Close Quick Analyzer' : 'Analyze Zillow / Redfin Listing'}
+          </button>
+        </div>
+
+        {/* DB Stats KPI Strip */}
+        {dbStats && (
+          <div className="kpi-grid" style={{ marginBottom: 14 }}>
+            <div className="kpi-card">
+              <div className="kpi-label">Active Listings in DB</div>
+              <div className="kpi-value">{fmtNumber(dbStats.activeCount)}</div>
+              <div className="kpi-footer">
+                <span>New today: {fmtNumber(dbStats.newTodayCount)}</span>
+                <span className="mono">SF Citywide</span>
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Price Drops Tracked</div>
+              <div className="kpi-value">{fmtNumber(dbStats.priceDropCount)}</div>
+              <div className="kpi-footer"><span>Accumulates across daily snapshots</span></div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Recently Off-Market</div>
+              <div className="kpi-value">{fmtNumber(dbStats.offMarketCount)}</div>
+              <div className="kpi-footer"><span>Listings removed / went pending</span></div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">
+                <span>Monthly Free API Quota</span>
+                <span className="badge badge-teal">Hard Capped</span>
+              </div>
+              <div className="kpi-value">
+                {dbStats.monthlyApiCallsUsed} / {dbStats.monthlyApiCallCap}
+              </div>
+              <div className="kpi-footer"><span>1 call/day stays inside 50 free/mo</span></div>
+            </div>
+          </div>
+        )}
+
+        {/* Source / View Mode Tabs + Filters */}
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+        >
+          <div className="segmented" role="group" aria-label="Listing Dataset">
+            <button
+              type="button"
+              className={sourceMode === 'db-active' ? 'active' : ''}
+              onClick={() => setSourceMode('db-active')}
+            >
+              Active DB ({fmtNumber((liveDb?.listings?.length || 0) + customListings.length)})
+            </button>
+            <button
+              type="button"
+              className={sourceMode === 'db-drops' ? 'active' : ''}
+              onClick={() => setSourceMode('db-drops')}
+            >
+              Price Drops ({fmtNumber(dbStats?.priceDropCount || 0)})
+            </button>
+            <button
+              type="button"
+              className={sourceMode === 'db-off' ? 'active' : ''}
+              onClick={() => setSourceMode('db-off')}
+            >
+              Off-Market ({fmtNumber(dbStats?.offMarketCount || 0)})
+            </button>
+            <button
+              type="button"
+              className={sourceMode === 'csv' ? 'active' : ''}
+              onClick={() => setSourceMode('csv')}
+            >
+              Redfin CSV Upload ({csvListings.length})
+            </button>
+          </div>
+
+          <div className="filter-group">
+            <select
+              className="select"
+              value={nhoodFilter}
+              onChange={(e) => setNhoodFilter(e.target.value)}
+              aria-label="Filter by neighborhood"
+            >
+              <option value="ALL">All Neighborhoods ({modeledListings.length})</option>
+              {availableNhoods.map(([name, cnt]) => (
+                <option key={name} value={name}>
+                  {name} ({cnt})
+                </option>
+              ))}
+            </select>
+            <div style={{ position: 'relative' }}>
+              <Search
+                size={13}
+                style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-muted)' }}
+              />
+              <input
+                className="input"
+                style={{ paddingLeft: 28, width: 200 }}
+                placeholder="Search address or ZIP..."
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Redfin CSV Dropzone */}
+        {sourceMode === 'csv' && (
+          <div
+            className={`dropzone ${dragging ? 'dragging' : ''}`}
+            style={{ marginTop: 14 }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              handleCsvFile(e.dataTransfer.files?.[0]);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: 'none' }}
+              onChange={(e) => handleCsvFile(e.target.files?.[0])}
+            />
+            <Upload size={20} style={{ color: 'var(--accent-primary)', marginBottom: 6 }} />
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+              Drop a Redfin &ldquo;Download All&rdquo; San Francisco CSV here (or click to browse)
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 4 }}>
+              Parsed 100% locally in your browser — supports up to 350 listings per Redfin export.
+            </div>
+          </div>
+        )}
+
+        {uploadMsg && (
+          <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent-forest)', fontSize: 12.5, fontWeight: 600 }}>
+            <CheckCircle2 size={15} /> {uploadMsg}
+          </div>
+        )}
+        {error && (
+          <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent-crimson)', fontSize: 12.5, fontWeight: 600 }}>
+            <AlertCircle size={15} /> {error}
+          </div>
+        )}
+
+        {/* Manual Quick-Add Form */}
+        {showAddForm && (
+          <form
+            onSubmit={handleManualSubmit}
+            style={{
+              marginTop: 14,
+              padding: 16,
+              background: 'var(--bg-well)',
+              borderRadius: 'var(--radius-md)',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))',
+              gap: 12,
+              alignItems: 'end',
+            }}
+          >
+            <div className="field">
+              <label>Address</label>
+              <input
+                className="input"
+                required
+                placeholder="e.g. 428 Jersey St"
+                value={form.address}
+                onChange={(e) => setForm({ ...form, address: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Neighborhood</label>
+              <select
+                className="select"
+                value={form.neighborhood}
+                onChange={(e) => setForm({ ...form, neighborhood: e.target.value })}
+              >
+                {(neighborhoods || []).map((n) => (
+                  <option key={n.slug} value={n.name}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>Property Type</label>
+              <select
+                className="select"
+                value={form.propertyType}
+                onChange={(e) => setForm({ ...form, propertyType: e.target.value })}
+              >
+                {PROPERTY_TYPES.filter((p) => p.id !== 'All Residential').map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.short}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>List Price ($)</label>
+              <input
+                type="number"
+                className="input mono"
+                required
+                value={form.listPrice}
+                onChange={(e) => setForm({ ...form, listPrice: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Sq.Ft.</label>
+              <input
+                type="number"
+                className="input mono"
+                value={form.sqft}
+                onChange={(e) => setForm({ ...form, sqft: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>HOA/mo (opt)</label>
+              <input
+                type="number"
+                className="input mono"
+                placeholder="Auto"
+                value={form.hoaMonthly}
+                onChange={(e) => setForm({ ...form, hoaMonthly: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Custom S/L % (opt)</label>
+              <input
+                type="number"
+                step="0.5"
+                className="input mono"
+                placeholder="Auto Redfin"
+                value={form.overrideSaleToListPct}
+                onChange={(e) => setForm({ ...form, overrideSaleToListPct: e.target.value })}
+              />
+            </div>
+            <button type="submit" className="btn btn-primary">
+              Calculate &amp; Add
+            </button>
+          </form>
+        )}
+      </section>
+
+      {/* Selected Listing Deep Closing-Cost Breakdown + Historical Overlay */}
+      {selectedListing && (
+        <section className="grid-map-layout">
+          <div className="card">
+            <div className="card-header" style={{ marginBottom: 12 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                  <span className="badge badge-teal">{selectedListing.source}</span>
+                  <span className="badge badge-neutral">{selectedListing.propertyType}</span>
+                  <span
+                    className={`badge ${
+                      selectedListing.signal.includes('Below') || selectedListing.signal.includes('Value')
+                        ? 'badge-good'
+                        : selectedListing.signal.includes('Premium') || selectedListing.signal.includes('Above')
+                        ? 'badge-hot'
+                        : 'badge-amber'
+                    }`}
+                  >
+                    {selectedListing.signal}
+                  </span>
+                  {(selectedListing.priceDropAmount || 0) > 0 && (
+                    <span className="badge badge-good">
+                      <TrendingDown size={11} /> -{fmtCurrency(selectedListing.priceDropAmount, true)} drop
+                    </span>
+                  )}
+                </div>
+                <h3 className="card-title">{selectedListing.address}</h3>
+                <p className="card-subtitle">
+                  {selectedListing.matchedNeighborhoodName}
+                  {selectedListing.zip ? ` (${selectedListing.zip})` : ''}
+                  {selectedListing.beds ? ` · ${selectedListing.beds} bd` : ''}
+                  {selectedListing.baths ? ` / ${selectedListing.baths} ba` : ''}
+                  {selectedListing.sqft ? ` · ${fmtNumber(selectedListing.sqft)} sqft` : ''}
+                  {selectedListing.dom != null ? ` · ${selectedListing.dom}d on market` : ''}
+                </p>
+              </div>
+              {selectedListing.url && (
+                <a
+                  href={selectedListing.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-sm"
+                  style={{ textDecoration: 'none' }}
+                >
+                  Search Listing <ExternalLink size={12} />
+                </a>
+              )}
+            </div>
+
+            {listingHistoryChart && (
+              <TimeSeriesChart
+                series={listingHistoryChart.series}
+                referenceLines={listingHistoryChart.referenceLines}
+                markers={listingHistoryChart.markers}
+                height={270}
+                yFormat={(v) => fmtCurrency(v, true)}
+              />
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-header" style={{ marginBottom: 12 }}>
+              <div>
+                <h3 className="card-title">Likely Closing Cost Breakdown</h3>
+                <p className="card-subtitle">
+                  Modeled using <strong>{selectedListing.benchmarkSource}</strong> ({fmtPct(selectedListing.saleToListRatioPct, false, 1)} avg S/L).
+                </p>
+              </div>
+            </div>
+
+            <div className="verdict-split-grid" style={{ marginBottom: 14 }}>
+              <div className="verdict-stat">
+                <div className="verdict-stat-label">Asking List Price</div>
+                <div className="verdict-stat-val">{fmtCurrency(selectedListing.listPrice)}</div>
+                <div className="verdict-stat-sub">
+                  {selectedListing.listingPpsf ? `$${selectedListing.listingPpsf}/sf` : 'Current ask'}
+                </div>
+              </div>
+              <div className="verdict-stat" style={{ background: 'var(--accent-primary-soft)' }}>
+                <div className="verdict-stat-label" style={{ color: 'var(--accent-primary)' }}>
+                  Likely Closing Price
+                </div>
+                <div className="verdict-stat-val" style={{ color: 'var(--accent-primary)' }}>
+                  {fmtCurrency(selectedListing.likelyClosingPrice)}
+                </div>
+                <div className="verdict-stat-sub">
+                  {selectedListing.expectedOverAsk >= 0 ? '+' : ''}
+                  {fmtCurrency(selectedListing.expectedOverAsk, true)} ({fmtPct(selectedListing.expectedOverAskPct, true)})
+                </div>
+              </div>
+              <div className="verdict-stat">
+                <div className="verdict-stat-label">Total Cash to Close</div>
+                <div className="verdict-stat-val">{fmtCurrency(selectedListing.totalCashToClose)}</div>
+                <div className="verdict-stat-sub">
+                  {assumptions.downPaymentPct}% down + {fmtCurrency(selectedListing.buyerClosingCosts, true)} fees
+                </div>
+              </div>
+              <div className="verdict-stat">
+                <div className="verdict-stat-label">Monthly PITI at Close</div>
+                <div className="verdict-stat-val">{fmtCurrency(selectedListing.monthlyAtClose?.total)}/mo</div>
+                <div className="verdict-stat-sub">
+                  P&amp;I {fmtCurrency(selectedListing.monthlyAtClose?.pi)} + Tax/Ins/HOA
+                </div>
+              </div>
+            </div>
+
+            <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', borderTop: '1px solid var(--border-subtle)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Neighborhood Median Closing ({selectedListing.matchedNeighborhoodName}):</span>
+                <strong className="mono">{fmtCurrency(selectedListing.nhoodMedianSale)}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Likely Close vs. Neighborhood Median:</span>
+                <strong className={`mono ${(selectedListing.vsNhoodMedianPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
+                  {fmtPct(selectedListing.vsNhoodMedianPct, true)}
+                </strong>
+              </div>
+              {selectedListing.likelyClosePpsf && selectedListing.nhoodMedianPpsf && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Likely Close $/SqFt vs. Nhood (${Math.round(selectedListing.nhoodMedianPpsf)}/sf):</span>
+                  <strong className={`mono ${(selectedListing.vsNhoodPpsfPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
+                    ${selectedListing.likelyClosePpsf}/sf ({fmtPct(selectedListing.vsNhoodPpsfPct, true)})
+                  </strong>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Rate-Normalized Price ({assumptions.baselineRatePct}% baseline):</span>
+                <strong className="mono">{fmtCurrency(selectedListing.rateNormalizedClose)}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>SF Transfer Tax (typically seller-paid):</span>
+                <span className="mono">{fmtCurrency(selectedListing.sfTransferTax)}</span>
+              </div>
+              {selectedListing.firstSeenAt && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Tracked in SQLite DB since:</span>
+                  <span className="mono">{selectedListing.firstSeenAt}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Listings Table */}
+      <section className="card">
+        <div className="card-header" style={{ marginBottom: 10 }}>
+          <div>
+            <h3 className="card-title">
+              Showing {Math.min(visibleListings.length, 100)} of {fmtNumber(visibleListings.length)} Listings
+            </h3>
+            <p className="card-subtitle">
+              Click any column header to sort; click any row to plot its Ask vs. Likely Closing Price onto its neighborhood&rsquo;s 5-year closing curve above.
+            </p>
+          </div>
+        </div>
+
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Address &amp; Neighborhood</th>
+                <th>Type</th>
+                <th className="num" onClick={() => toggleSort('listPrice')}>List Price</th>
+                <th className="num" onClick={() => toggleSort('saleToListRatioPct')}>Nhood S/L</th>
+                <th className="num" onClick={() => toggleSort('likelyClosingPrice')}>Likely Close</th>
+                <th className="num" onClick={() => toggleSort('totalCashToClose')}>Cash to Close</th>
+                <th className="num" onClick={() => toggleSort('dom')}>DOM</th>
+                <th className="num" onClick={() => toggleSort('vsNhoodMedianPct')}>vs Median</th>
+                <th>Signal</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleListings.slice(0, 100).map((item) => (
+                <tr
+                  key={item.id}
+                  className={selectedListing?.id === item.id ? 'selected-row' : ''}
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => setSelectedListingId(item.id)}
+                >
+                  <td>
+                    <div style={{ fontWeight: 600 }}>{item.address}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                      {item.matchedNeighborhoodName}
+                      {item.beds ? ` · ${item.beds}bd/${item.baths || '?'}ba` : ''}
+                      {item.sqft ? ` · ${fmtNumber(item.sqft)}sf` : ''}
+                    </div>
+                  </td>
+                  <td style={{ fontSize: 12 }}>{item.propertyType.replace(' Residential', '')}</td>
+                  <td className="num">{fmtCurrency(item.listPrice, true)}</td>
+                  <td className="num">
+                    <span className={`badge ${item.saleToListRatioPct >= 108 ? 'badge-hot' : item.saleToListRatioPct >= 100 ? 'badge-amber' : 'badge-good'}`}>
+                      {fmtPct(item.saleToListRatioPct, false, 1)}
+                    </span>
+                  </td>
+                  <td className="num" style={{ fontWeight: 700, color: 'var(--accent-primary)' }}>
+                    {fmtCurrency(item.likelyClosingPrice, true)}
+                  </td>
+                  <td className="num">{fmtCurrency(item.totalCashToClose, true)}</td>
+                  <td className="num">{item.dom != null ? `${item.dom}d` : '—'}</td>
+                  <td className="num">
+                    <span className={(item.vsNhoodMedianPct || 0) <= 0 ? 'delta-down' : 'delta-up'}>
+                      {fmtPct(item.vsNhoodMedianPct, true)}
+                    </span>
+                  </td>
+                  <td>
+                    <span
+                      className={`badge ${
+                        item.signal.includes('Below') || item.signal.includes('Value')
+                          ? 'badge-good'
+                          : item.signal.includes('Premium') || item.signal.includes('Above')
+                          ? 'badge-hot'
+                          : 'badge-neutral'
+                      }`}
+                    >
+                      {item.signal}
+                    </span>
+                  </td>
+                  <td>
+                    {item.id.startsWith('custom-') && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        title="Remove custom listing"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCustomListings((prev) => prev.filter((x) => x.id !== item.id));
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {!visibleListings.length && (
+                <tr>
+                  <td colSpan={10} style={{ textAlign: 'center', padding: 28, color: 'var(--ink-muted)' }}>
+                    {sourceMode === 'db-drops'
+                      ? 'No price drops detected yet — price drops will appear automatically as daily snapshots accumulate.'
+                      : sourceMode === 'db-off'
+                      ? 'No off-market transitions yet — listings that disappear between daily runs will show up here.'
+                      : 'No listings match the current filters.'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

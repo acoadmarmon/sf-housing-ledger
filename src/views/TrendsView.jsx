@@ -1,0 +1,321 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { X } from 'lucide-react';
+import TimeSeriesChart from '../components/TimeSeriesChart';
+import { METRICS, SERIES_COLORS } from '../registry/metrics';
+import { fmtCurrency, fmtPct, fmtNumber } from '../utils/mortgage';
+import { loadNeighborhoodBatch } from '../services/dataClient';
+
+const TREND_METRICS = [
+  'medianSalePrice',
+  'salePpsf',
+  'homesSold',
+  'activeListings',
+  'turnoverRate',
+  'monthsOfSupply',
+  'medianDom',
+];
+
+export default function TrendsView({
+  summary,
+  neighborhoods,
+  propertyType,
+  horizonMonths,
+  assumptions,
+  initialSlug,
+}) {
+  const [selectedSlugs, setSelectedSlugs] = useState(() =>
+    initialSlug
+      ? [initialSlug, 'noe-valley', 'mission-district', 'pacific-heights'].filter((v, i, a) => a.indexOf(v) === i).slice(0, 4)
+      : ['noe-valley', 'pacific-heights', 'mission-district', 'inner-sunset']
+  );
+  const [includeCity, setIncludeCity] = useState(true);
+  const [metricId, setMetricId] = useState('medianSalePrice');
+  const [indexed, setIndexed] = useState(false);
+  const [addSlug, setAddSlug] = useState('');
+  const [detailsMap, setDetailsMap] = useState({});
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (initialSlug && !selectedSlugs.includes(initialSlug)) {
+      setSelectedSlugs((prev) => [initialSlug, ...prev].slice(0, 5));
+    }
+  }, [initialSlug]);
+
+  useEffect(() => {
+    if (!neighborhoods?.length) return;
+    const validSet = new Set(neighborhoods.map((n) => n.slug));
+    const filtered = selectedSlugs.filter((s) => validSet.has(s));
+    if (!filtered.length) {
+      setSelectedSlugs(neighborhoods.slice(0, 4).map((n) => n.slug));
+    } else if (filtered.length !== selectedSlugs.length) {
+      setSelectedSlugs(filtered);
+    }
+  }, [neighborhoods]);
+
+  useEffect(() => {
+    const missing = selectedSlugs.filter((s) => !detailsMap[s]);
+    if (!missing.length) return;
+    let active = true;
+    setLoading(true);
+    loadNeighborhoodBatch(missing)
+      .then((items) => {
+        if (!active) return;
+        setDetailsMap((prev) => {
+          const next = { ...prev };
+          for (const n of items) next[n.slug] = n;
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [selectedSlugs, detailsMap]);
+
+  const latestRate = summary?.mortgageRates?.latest30 || 7.21;
+  const metric = METRICS[metricId] || METRICS.medianSalePrice;
+  const ctx = useMemo(() => ({ latestRate, propertyType, assumptions }), [latestRate, propertyType, assumptions]);
+
+  const sliceHorizon = (arr) => (horizonMonths >= 900 ? arr : arr.slice(-horizonMonths));
+
+  const toChartSeries = (rawSeries, mObj, normalize100 = false) => {
+    const sliced = sliceHorizon(rawSeries || []);
+    const pts = sliced.map((d) => ({ date: d.date, value: mObj.accessor(d, ctx) })).filter((p) => p.value != null);
+    if (!normalize100 || !pts.length) return pts;
+    const base = pts[0].value;
+    if (!base) return pts;
+    return pts.map((p) => ({ date: p.date, value: (p.value / base) * 100 }));
+  };
+
+  // Primary chart series
+  const primarySeries = useMemo(() => {
+    const out = [];
+    if (includeCity) {
+      const cityRaw = summary?.city?.byType?.[propertyType]?.series || summary?.city?.byType?.['All Residential']?.series || [];
+      out.push({
+        id: 'sf-city',
+        label: 'SF Citywide',
+        color: '#141a21',
+        dashed: true,
+        data: toChartSeries(cityRaw, metric, indexed),
+      });
+    }
+    selectedSlugs.forEach((slug, i) => {
+      const nh = detailsMap[slug];
+      if (!nh) return;
+      const raw = nh.byType?.[propertyType]?.series || [];
+      out.push({
+        id: slug,
+        label: nh.name,
+        color: SERIES_COLORS[i % SERIES_COLORS.length],
+        data: toChartSeries(raw, metric, indexed),
+      });
+    });
+    return out;
+  }, [includeCity, summary, propertyType, selectedSlugs, detailsMap, metric, indexed, horizonMonths, ctx]);
+
+  // Secondary panel: Zillow ZHVI long-horizon (2000–2026!)
+  const zhviKey = propertyType === 'Single Family Residential' ? 'sfr' : propertyType === 'Condo/Co-op' ? 'condo' : 'all';
+  const zhviSeries = useMemo(() => {
+    const out = [];
+    selectedSlugs.forEach((slug, i) => {
+      const nh = detailsMap[slug];
+      const arr = nh?.zhviSeries?.[zhviKey] || nh?.zhviSeries?.all || [];
+      if (!arr.length) return;
+      const sliced = sliceHorizon(arr);
+      const pts = indexed && sliced.length && sliced[0].value
+        ? sliced.map((d) => ({ date: d.date, value: (d.value / sliced[0].value) * 100 }))
+        : sliced;
+      out.push({
+        id: `zhvi-${slug}`,
+        label: `${nh.name} (ZHVI)`,
+        color: SERIES_COLORS[i % SERIES_COLORS.length],
+        data: pts,
+      });
+    });
+    return out;
+  }, [selectedSlugs, detailsMap, zhviKey, horizonMonths, indexed]);
+
+  // Volume & Turnover secondary charts for first selected neighborhood
+  const volumeSeries = useMemo(() => {
+    return selectedSlugs.map((slug, i) => {
+      const nh = detailsMap[slug];
+      const raw = nh?.byType?.[propertyType]?.series || [];
+      return {
+        id: `vol-${slug}`,
+        label: nh?.name || slug,
+        color: SERIES_COLORS[i % SERIES_COLORS.length],
+        data: toChartSeries(raw, METRICS.homesSold, false),
+      };
+    });
+  }, [selectedSlugs, detailsMap, propertyType, horizonMonths]);
+
+  const turnoverSeries = useMemo(() => {
+    return selectedSlugs.map((slug, i) => {
+      const nh = detailsMap[slug];
+      const raw = nh?.byType?.[propertyType]?.series || [];
+      return {
+        id: `turn-${slug}`,
+        label: nh?.name || slug,
+        color: SERIES_COLORS[i % SERIES_COLORS.length],
+        data: toChartSeries(raw, METRICS.turnoverRate, false),
+      };
+    });
+  }, [selectedSlugs, detailsMap, propertyType, horizonMonths]);
+
+  const handleAdd = (slug) => {
+    if (!slug || selectedSlugs.includes(slug) || selectedSlugs.length >= 6) return;
+    setSelectedSlugs((prev) => [...prev, slug]);
+    setAddSlug('');
+  };
+
+  const handleRemove = (slug) => {
+    if (selectedSlugs.length <= 1) return;
+    setSelectedSlugs((prev) => prev.filter((s) => s !== slug));
+  };
+
+  return (
+    <div className="stack-lg">
+      {/* Neighborhood Comparison Picker */}
+      <section className="card">
+        <div className="card-header" style={{ marginBottom: 12 }}>
+          <div>
+            <h2 className="card-title">Neighborhood Comparison Workbench</h2>
+            <p className="card-subtitle">
+              Overlay up to 6 San Francisco neighborhoods side-by-side across prices, listing volume, turnover rate, and Zillow ZHVI.
+            </p>
+          </div>
+          <div className="filter-group">
+            <select
+              id="add-neighborhood-select"
+              className="select"
+              value={addSlug}
+              onChange={(e) => handleAdd(e.target.value)}
+            >
+              <option value="">+ Add neighborhood...</option>
+              {(neighborhoods || [])
+                .filter((n) => !selectedSlugs.includes(n.slug))
+                .map((n) => (
+                  <option key={n.slug} value={n.slug}>
+                    {n.name}
+                  </option>
+                ))}
+            </select>
+            <button
+              type="button"
+              className={`btn btn-sm ${includeCity ? 'btn-ink' : ''}`}
+              onClick={() => setIncludeCity((v) => !v)}
+            >
+              {includeCity ? '✓ SF Citywide' : '+ SF Citywide'}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${indexed ? 'btn-primary' : ''}`}
+              onClick={() => setIndexed((v) => !v)}
+            >
+              {indexed ? 'Indexed (Start = 100)' : 'Index to 100'}
+            </button>
+          </div>
+        </div>
+
+        <div className="chip-list">
+          {selectedSlugs.map((slug, i) => {
+            const nh = neighborhoods?.find((n) => n.slug === slug);
+            return (
+              <span key={slug} className="nhood-chip" onClick={() => handleRemove(slug)} title="Click to remove">
+                <span className="swatch" style={{ background: SERIES_COLORS[i % SERIES_COLORS.length] }} />
+                {nh?.name || slug}
+                {selectedSlugs.length > 1 && <X size={12} style={{ color: 'var(--ink-muted)' }} />}
+              </span>
+            );
+          })}
+          {loading && <span style={{ fontSize: 12, color: 'var(--ink-muted)', alignSelf: 'center' }}>Loading series...</span>}
+        </div>
+      </section>
+
+      {/* Main Metric Chart */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">
+              {metric.label} {indexed ? '(Indexed, Start = 100)' : ''}
+            </h3>
+            <p className="card-subtitle">
+              {metric.description} Filter: <strong>{propertyType}</strong>
+            </p>
+          </div>
+          <div className="segmented" role="group" aria-label="Primary Metric">
+            {TREND_METRICS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                className={metricId === id ? 'active' : ''}
+                onClick={() => setMetricId(id)}
+              >
+                {METRICS[id].shortLabel}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <TimeSeriesChart
+          series={primarySeries}
+          height={340}
+          yFormat={(v) => (indexed ? `${v.toFixed(0)}` : metric.format(v))}
+          referenceLines={indexed ? [{ value: 100, label: 'Start = 100', color: '#76808e' }] : []}
+        />
+      </section>
+
+      {/* Volume & Turnover Dual Row */}
+      <section className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Sales Volume (Rolling 3-Month)</h3>
+              <p className="card-subtitle">Closed transaction count by neighborhood ({propertyType}).</p>
+            </div>
+          </div>
+          <TimeSeriesChart
+            series={volumeSeries}
+            height={250}
+            yFormat={(v) => fmtNumber(v, 0)}
+          />
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Market Absorption / Turnover Rate</h3>
+              <p className="card-subtitle">Homes Sold ÷ Active Listings (%). Spikes indicate rapid clearing &amp; tight supply.</p>
+            </div>
+          </div>
+          <TimeSeriesChart
+            series={turnoverSeries}
+            height={250}
+            yFormat={(v) => fmtPct(v, false, 0)}
+          />
+        </div>
+      </section>
+
+      {/* Zillow ZHVI Cross-Reference (2000–2026) */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">Zillow Home Value Index (ZHVI) — Smoothed Long-Run Benchmark</h3>
+            <p className="card-subtitle">
+              Seasonally adjusted typical home value ({zhviKey.toUpperCase()}) cross-checking Redfin transaction medians without mix-shift noise.
+            </p>
+          </div>
+        </div>
+        <TimeSeriesChart
+          series={zhviSeries}
+          height={270}
+          yFormat={(v) => (indexed ? `${v.toFixed(0)}` : fmtCurrency(v, true))}
+          referenceLines={indexed ? [{ value: 100, label: 'Start = 100', color: '#76808e' }] : []}
+          emptyMessage="Zillow ZHVI series unavailable for the selected property type in these neighborhoods."
+        />
+      </section>
+    </div>
+  );
+}
