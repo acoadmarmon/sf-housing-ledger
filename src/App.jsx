@@ -339,6 +339,9 @@ export default function App() {
           <span>
             Redfin Data Center ({summary?.meta?.latestRedfinPeriod || '2026-10-31'}) · Zillow ZHVI · FRED MORTGAGE30US · DataSF · RentCast MLS
           </span>
+          <span className="mono" style={{ color: 'var(--ink-secondary)', fontWeight: 500 }}>
+            Built by Neon :)
+          </span>
         </div>
       </footer>
     </div>
