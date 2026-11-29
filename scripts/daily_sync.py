@@ -203,7 +203,6 @@ def fetch_rentcast_sf(
         total_hdr = resp.headers.get("X-Total-Count")
         items = json.loads(resp.read().decode("utf-8"))
 
-    target_norms = [normalize_name(t) for t in target_names]
     raw_count = len(items) if isinstance(items, list) else 0
     normalized = []
     for i, it in enumerate(items if isinstance(items, list) else []):
@@ -214,11 +213,11 @@ def fetch_rentcast_sf(
             continue
         lat, lng = it.get("latitude"), it.get("longitude")
         geo_nhood = locate_sf_neighborhood(lat, lng, polys)
+        # When querying a radius circle around target neighborhoods, keep all SF listings in the circle
+        # (including adjacent micro-polygons like Fairmount, Holly Park, Sunnyside, Mission Terrace, Diamond Heights).
+        if circle and not geo_nhood and str(it.get("city") or "").lower() != "san francisco":
+            continue
         nhood = geo_nhood or it.get("subdivision") or it.get("neighborhood") or it.get("zipCode") or "San Francisco"
-        if target_norms:
-            nhood_norm = normalize_name(str(nhood))
-            if not any(t == nhood_norm or t in nhood_norm or nhood_norm in t for t in target_norms):
-                continue
         addr = it.get("addressLine1") or it.get("formattedAddress") or "San Francisco, CA"
         full_addr = it.get("formattedAddress") or f"{addr}, San Francisco, CA"
         hoa = (it.get("hoa") or {}).get("fee") if isinstance(it.get("hoa"), dict) else it.get("hoaFee")
@@ -337,7 +336,6 @@ def main():
     else:
         try:
             items, meta = fetch_rentcast_sf(api_key, polys, target_names, limit=500)
-            pruned = prune_non_target_listings(conn, target_names) if target_names else 0
             stats = ingest_active_listings(conn, items, run_date, "RentCast Live MLS")
             total_str = (
                 f"{meta['raw_returned']}/{meta['x_total_count']} in circle"
@@ -354,13 +352,13 @@ def main():
                 rate30=rate30,
                 rate15=rate15,
                 notes=(
-                    f"[{scope_label}] Synced {stats['active_count']} active ({total_str}; "
+                    f"[{meta['query_desc']}] Synced {stats['active_count']} active ({total_str}; "
                     f"new={stats['new_count']}, drops={stats['price_drop_count']}, off={stats['off_market_count']})."
                 ),
             )
             print(
-                f"[RentCast] {meta['query_desc']} -> {total_str} -> kept {stats['active_count']} in target neighborhoods "
-                f"(pruned={pruned}, new={stats['new_count']}, drops={stats['price_drop_count']}, off={stats['off_market_count']}). "
+                f"[RentCast] {meta['query_desc']} -> {total_str} -> saved {stats['active_count']} SF listings "
+                f"(new={stats['new_count']}, drops={stats['price_drop_count']}, off={stats['off_market_count']}). "
                 f"Monthly calls: {used_this_month + 1}/{MONTHLY_RENTCAST_CAP}.",
                 flush=True,
             )
