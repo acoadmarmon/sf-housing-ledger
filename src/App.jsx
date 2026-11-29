@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Component, useEffect, useState } from 'react';
 import { SlidersHorizontal, Database } from 'lucide-react';
 import { DASHBOARD_VIEWS } from './registry/views';
 import { PROPERTY_TYPES, TIME_HORIZONS } from './registry/metrics';
@@ -9,6 +9,31 @@ import {
   loadGeo,
   loadLiveListingsDb,
 } from './services/dataClient';
+
+class ViewErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="card" style={{ padding: 24, color: 'var(--accent-crimson)' }}>
+          <strong>View Error:</strong> {String(this.state.error?.message || this.state.error)}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const [activeViewId, setActiveViewId] = useState('overview');
@@ -250,23 +275,25 @@ export default function App() {
             <strong>Dataset Error:</strong> {loadError}
           </div>
         ) : (
-          <ViewComponent
-            summary={summary}
-            neighborhoods={neighborhoods}
-            geo={geo}
-            liveDb={liveDb}
-            propertyType={propertyType}
-            horizonMonths={horizonMonths}
-            assumptions={assumptions}
-            onUpdateAssumptions={updateAssumptions}
-            selectedSlug={selectedSlug}
-            onSelectNeighborhood={setSelectedSlug}
-            initialSlug={selectedSlug}
-            onOpenTrends={(slug) => {
-              setSelectedSlug(slug);
-              setActiveViewId('trends');
-            }}
-          />
+          <ViewErrorBoundary resetKey={activeViewId}>
+            <ViewComponent
+              summary={summary}
+              neighborhoods={neighborhoods}
+              geo={geo}
+              liveDb={liveDb}
+              propertyType={propertyType}
+              horizonMonths={horizonMonths}
+              assumptions={assumptions}
+              onUpdateAssumptions={updateAssumptions}
+              selectedSlug={selectedSlug}
+              onSelectNeighborhood={setSelectedSlug}
+              initialSlug={selectedSlug}
+              onOpenTrends={(slug) => {
+                setSelectedSlug(slug);
+                setActiveViewId('trends');
+              }}
+            />
+          </ViewErrorBoundary>
         )}
       </main>
 

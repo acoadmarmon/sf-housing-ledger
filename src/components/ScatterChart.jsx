@@ -88,7 +88,7 @@ export default function ScatterChart({
               strokeOpacity="0.55"
             />
             <text x={W - pad.right - 4} y={yOf(refY) - 5} textAnchor="end" fill="#4e5968" fontSize="11" fontWeight="600">
-              100% Ask Parity (Above = Bidding Wars)
+              100% Parity
             </text>
           </g>
         )}

@@ -107,6 +107,51 @@ export default function TimeSeriesChart({
     };
   }, [series, referenceLines, markers]);
 
+  const xOf = (i) =>
+    dates.length <= 1 ? pad.left + plotW / 2 : pad.left + (i / (dates.length - 1)) * plotW;
+
+  const yLeft = (v) =>
+    pad.top + plotH - ((v - leftDomain[0]) / (leftDomain[1] - leftDomain[0] || 1)) * plotH;
+
+  const yRight = (v) =>
+    pad.top + plotH - ((v - rightDomain[0]) / (rightDomain[1] - rightDomain[0] || 1)) * plotH;
+
+  // Optional spread polygon between two left-axis series (called unconditionally before early return)
+  const spreadPath = useMemo(() => {
+    if (!dates.length || !spreadBetween || spreadBetween.length !== 2) return null;
+    const [aIdx, bIdx] = spreadBetween;
+    const mapA = seriesMaps[aIdx];
+    const mapB = seriesMaps[bIdx];
+    if (!mapA || !mapB) return null;
+    const topPts = [];
+    const botPts = [];
+    dates.forEach((dt, i) => {
+      const va = mapA.get(dt);
+      const vb = mapB.get(dt);
+      if (va !== undefined && vb !== undefined) {
+        const x = (dates.length <= 1 ? pad.left + plotW / 2 : pad.left + (i / (dates.length - 1)) * plotW).toFixed(1);
+        const yA = (pad.top + plotH - ((va - leftDomain[0]) / (leftDomain[1] - leftDomain[0] || 1)) * plotH).toFixed(1);
+        const yB = (pad.top + plotH - ((vb - leftDomain[0]) / (leftDomain[1] - leftDomain[0] || 1)) * plotH).toFixed(1);
+        topPts.push(`${x},${yA}`);
+        botPts.push(`${x},${yB}`);
+      }
+    });
+    if (topPts.length < 2) return null;
+    return `M${topPts.join('L')}L${botPts.reverse().join('L')}Z`;
+  }, [spreadBetween, seriesMaps, dates, leftDomain, pad.left, pad.top, plotW, plotH]);
+
+  // X ticks (~6 labels, called unconditionally before early return)
+  const xTickIndices = useMemo(() => {
+    if (!dates.length) return [];
+    const count = Math.min(6, dates.length);
+    if (count <= 1) return [0];
+    const out = [];
+    for (let k = 0; k < count; k++) {
+      out.push(Math.round((k / (count - 1)) * (dates.length - 1)));
+    }
+    return [...new Set(out)];
+  }, [dates]);
+
   if (!dates.length) {
     return (
       <div
@@ -126,15 +171,6 @@ export default function TimeSeriesChart({
     );
   }
 
-  const xOf = (i) =>
-    dates.length <= 1 ? pad.left + plotW / 2 : pad.left + (i / (dates.length - 1)) * plotW;
-
-  const yLeft = (v) =>
-    pad.top + plotH - ((v - leftDomain[0]) / (leftDomain[1] - leftDomain[0] || 1)) * plotH;
-
-  const yRight = (v) =>
-    pad.top + plotH - ((v - rightDomain[0]) / (rightDomain[1] - rightDomain[0] || 1)) * plotH;
-
   const buildPath = (map, yFn) => {
     let d = '';
     let drawing = false;
@@ -152,28 +188,6 @@ export default function TimeSeriesChart({
     return d;
   };
 
-  // Optional spread polygon between two left-axis series
-  const spreadPath = useMemo(() => {
-    if (!spreadBetween || spreadBetween.length !== 2) return null;
-    const [aIdx, bIdx] = spreadBetween;
-    const mapA = seriesMaps[aIdx];
-    const mapB = seriesMaps[bIdx];
-    if (!mapA || !mapB) return null;
-    const topPts = [];
-    const botPts = [];
-    dates.forEach((dt, i) => {
-      const va = mapA.get(dt);
-      const vb = mapB.get(dt);
-      if (va !== undefined && vb !== undefined) {
-        const x = xOf(i).toFixed(1);
-        topPts.push(`${x},${yLeft(va).toFixed(1)}`);
-        botPts.push(`${x},${yLeft(vb).toFixed(1)}`);
-      }
-    });
-    if (topPts.length < 2) return null;
-    return `M${topPts.join('L')}L${botPts.reverse().join('L')}Z`;
-  }, [spreadBetween, seriesMaps, dates, leftDomain]);
-
   // Y ticks
   const yTicks = Array.from({ length: 5 }, (_, i) => {
     const frac = i / 4;
@@ -189,17 +203,6 @@ export default function TimeSeriesChart({
       })
     : [];
 
-  // X ticks (~6 labels)
-  const xTickIndices = useMemo(() => {
-    const count = Math.min(6, dates.length);
-    if (count <= 1) return [0];
-    const out = [];
-    for (let k = 0; k < count; k++) {
-      out.push(Math.round((k / (count - 1)) * (dates.length - 1)));
-    }
-    return [...new Set(out)];
-  }, [dates]);
-
   const handleMouseMove = (e) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = ((e.clientX - rect.left) / rect.width) * W;
@@ -214,11 +217,13 @@ export default function TimeSeriesChart({
   return (
     <div className="chart-box" ref={wrapRef}>
       <svg
+        data-chart="time-series"
         viewBox={`0 0 ${W} ${H}`}
         style={{ width: '100%', height: 'auto', display: 'block', overflow: 'visible' }}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHoverIdx(null)}
       >
+        <rect x={pad.left} y={pad.top} width={plotW} height={plotH} fill="transparent" />
         {/* Horizontal gridlines */}
         {yTicks.map((t, i) => (
           <g key={i}>
