@@ -133,10 +133,8 @@ export default function ListVsCloseView({
       <section className="card">
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
-            <h2 className="card-title">Listing vs. Closing Price &amp; Bidding-War Dynamics</h2>
-            <p className="card-subtitle">
-              In San Francisco, asking prices are often strategic teasers. Track the real gap between list price and closing price by neighborhood.
-            </p>
+            <h2 className="card-title">Listing vs. Closing Price</h2>
+            <p className="card-subtitle">{activeBlock.label} · {propertyType}</p>
           </div>
           <select
             id="lvc-neighborhood-select"
@@ -176,15 +174,15 @@ export default function ListVsCloseView({
             <div className="kpi-label">Avg Sale-to-List Ratio</div>
             <div className="kpi-value">{fmtPct(latest.saleToList, false, 1)}</div>
             <div className="kpi-footer">
-              <span>On a $1.5M listing →</span>
+              <span>$1.5M ask →</span>
               <strong className="mono">{latest.saleToList ? fmtCurrency(1500000 * (latest.saleToList / 100), true) : '—'}</strong>
             </div>
           </div>
           <div className="kpi-card">
-            <div className="kpi-label">Share Sold Above Original Ask</div>
+            <div className="kpi-label">Sold Above Original Ask</div>
             <div className="kpi-value">{fmtPct(latest.pctAboveList, false, 1)}</div>
             <div className="kpi-footer">
-              <span>Median Days on Market:</span>
+              <span>Median DOM:</span>
               <strong className="mono">{latest.medianDom ?? '—'} days</strong>
             </div>
           </div>
@@ -196,8 +194,7 @@ export default function ListVsCloseView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Closing vs. New Listing Price — {activeBlock.label}</h3>
-              <p className="card-subtitle">Shaded region shows the historical premium paid above asking prices ({propertyType}).</p>
+              <h3 className="card-title">Closing vs. New Listing — {activeBlock.label}</h3>
             </div>
           </div>
           <TimeSeriesChart
@@ -211,8 +208,7 @@ export default function ListVsCloseView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Bidding Intensity Over Time</h3>
-              <p className="card-subtitle">Average Sale-to-List Ratio (left) vs. Share Sold Above Original List (right).</p>
+              <h3 className="card-title">Sale-to-List % &amp; Share Above Ask</h3>
             </div>
           </div>
           <TimeSeriesChart
@@ -221,7 +217,7 @@ export default function ListVsCloseView({
             yFormat={(v) => `${v.toFixed(0)}%`}
             yRightFormat={(v) => `${v.toFixed(0)}%`}
             yRightLabel="% Over Ask"
-            referenceLines={[{ value: 100, label: '100% Ask Parity', color: '#4e5968' }]}
+            referenceLines={[{ value: 100, label: '100% Parity', color: '#4e5968' }]}
           />
         </div>
       </section>
@@ -230,10 +226,8 @@ export default function ListVsCloseView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h3 className="card-title">Neighborhood Bidding-War Map: Sale-to-List vs. Days on Market</h3>
-            <p className="card-subtitle">
-              Top-left = fiercest bidding wars (fast sales, huge over-asking premiums). Bottom-right = slower neighborhoods with buyer negotiating room. Bubble size = sales volume. Click any bubble to inspect.
-            </p>
+            <h3 className="card-title">Sale-to-List % vs. Median Days on Market</h3>
+            <p className="card-subtitle">Bubble size = 3M sales volume · {propertyType}</p>
           </div>
         </div>
         <ScatterChart

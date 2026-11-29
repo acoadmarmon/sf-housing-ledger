@@ -132,67 +132,11 @@ export default function OverviewView({
 
   return (
     <div className="stack-lg">
-      {/* Executive Answer Banner */}
-      <section className="verdict-banner" aria-label="Market Verdict">
-        <div>
-          <div className="verdict-eyebrow">
-            San Francisco Market Pulse · Data through {fmtMonth(summary?.meta?.latestRedfinPeriod)}
-          </div>
-          <h1 className="verdict-headline">
-            Is the SF housing market rough right now? Yes — if you&rsquo;re buying.
-          </h1>
-          <p className="verdict-body">
-            San Francisco is <strong>not crashing</strong>; it&rsquo;s experiencing a sharp two-speed surge fueled by
-            tight inventory and fierce bidding wars. Citywide closing prices jumped{' '}
-            <strong className="mono">{fmtPct(cityLatest.salePriceYoy, true)}</strong> YoY to{' '}
-            <strong className="mono">{fmtCurrency(cityLatest.medianSalePrice, true)}</strong>, with homes closing at{' '}
-            <strong className="mono">{fmtPct(cityLatest.saleToList, false, 1)}</strong> of asking price in just{' '}
-            <strong className="mono">{cityLatest.medianDom ?? '—'} days</strong>. Layering{' '}
-            <strong className="mono">{latestRate.toFixed(2)}%</strong> 30-year mortgage rates on top pushes effective
-            monthly ownership costs near multi-decade highs — though <strong>Condos/Co-ops</strong> remain noticeably
-            softer than single-family bidding wars.
-          </p>
-        </div>
-
-        <div className="verdict-split-grid">
-          <div className="verdict-stat">
-            <div className="verdict-stat-label">Single Family</div>
-            <div className="verdict-stat-val">{fmtCurrency(citySfrLatest.medianSalePrice, true)}</div>
-            <div className="verdict-stat-sub">
-              <span className="delta-up">{fmtPct(citySfrLatest.salePriceYoy, true)} YoY</span> ·{' '}
-              {fmtPct(citySfrLatest.saleToList, false, 1)} sale/list
-            </div>
-          </div>
-          <div className="verdict-stat">
-            <div className="verdict-stat-label">Condo / Co-op</div>
-            <div className="verdict-stat-val">{fmtCurrency(cityCondoLatest.medianSalePrice, true)}</div>
-            <div className="verdict-stat-sub">
-              <span className={cityCondoLatest.salePriceYoy >= 0 ? 'delta-up' : 'delta-down'}>
-                {fmtPct(cityCondoLatest.salePriceYoy, true)} YoY
-              </span>{' '}
-              · {fmtPct(cityCondoLatest.saleToList, false, 1)} sale/list
-            </div>
-          </div>
-          <div className="verdict-stat">
-            <div className="verdict-stat-label">30Y Fixed Rate (FRED)</div>
-            <div className="verdict-stat-val">{latestRate.toFixed(2)}%</div>
-            <div className="verdict-stat-sub">As of {summary?.mortgageRates?.latest30Date || 'Nov 2026'}</div>
-          </div>
-          <div className="verdict-stat">
-            <div className="verdict-stat-label">Sold Above List</div>
-            <div className="verdict-stat-val">{fmtPct(cityLatest.pctAboveList, false, 1)}</div>
-            <div className="verdict-stat-sub">
-              {cityLatest.monthsOfSupply != null ? `${cityLatest.monthsOfSupply.toFixed(1)} mo supply` : 'Tight supply'}
-            </div>
-          </div>
-        </div>
-      </section>
-
       {/* Citywide KPI Strip for active property type */}
-      <section className="kpi-grid" aria-label="Key Market Metrics">
+      <section className="kpi-grid" style={{ marginBottom: 0 }} aria-label="Key Market Metrics">
         <div className="kpi-card">
           <div className="kpi-label">
-            <span>Median Closing Price</span>
+            <span>Median Closing ({propertyType === 'All Residential' ? 'All' : propertyType.replace(' Residential', '')})</span>
             <span className={`badge ${(cityLatest.salePriceYoy || 0) >= 0 ? 'badge-hot' : 'badge-good'}`}>
               {fmtPct(cityLatest.salePriceYoy, true)} YoY
             </span>
@@ -206,26 +150,26 @@ export default function OverviewView({
 
         <div className="kpi-card">
           <div className="kpi-label">
-            <span>Avg Sale-to-List Ratio</span>
+            <span>Avg Sale-to-List</span>
             <span className={`badge ${(cityLatest.saleToList || 0) > 102 ? 'badge-hot' : 'badge-teal'}`}>
-              {(cityLatest.saleToList || 100) >= 100 ? 'Over Ask' : 'Below Ask'}
+              {fmtPct(cityLatest.pctAboveList, false, 1)} &gt; Ask
             </span>
           </div>
           <div className="kpi-value">{fmtPct(cityLatest.saleToList, false, 1)}</div>
           <div className="kpi-footer">
-            <span>{fmtPct(cityLatest.pctAboveList, false, 1)} closed above ask</span>
-            <span className="mono">{cityLatest.medianDom ?? '—'}d DOM</span>
+            <span>SFR: {fmtPct(citySfrLatest.saleToList, false, 1)}</span>
+            <span className="mono">Condo: {fmtPct(cityCondoLatest.saleToList, false, 1)}</span>
           </div>
         </div>
 
         <div className="kpi-card">
           <div className="kpi-label">
-            <span>Effective Monthly PITI</span>
-            <span className="badge badge-amber">{latestRate.toFixed(2)}% rate</span>
+            <span>Monthly PITI + HOA</span>
+            <span className="badge badge-amber">{latestRate.toFixed(2)}% 30Y</span>
           </div>
           <div className="kpi-value">{cityMonthly ? `${fmtCurrency(cityMonthly.total)}/mo` : '—'}</div>
           <div className="kpi-footer">
-            <span>Rate-adj. equiv ({assumptions.baselineRatePct}%):</span>
+            <span>Equiv @ {assumptions.baselineRatePct}%:</span>
             <strong className="mono">{fmtCurrency(cityRateAdj, true)}</strong>
           </div>
         </div>
@@ -239,8 +183,8 @@ export default function OverviewView({
           </div>
           <div className="kpi-value">{fmtNumber(cityLatest.homesSold)} sold</div>
           <div className="kpi-footer">
-            <span>Active: {fmtNumber(cityLatest.activeListings)}</span>
-            <span className="mono">Absorption {fmtPct(cityLatest.turnoverRate, false, 1)}</span>
+            <span>Active: {fmtNumber(cityLatest.activeListings)} · {cityLatest.medianDom ?? '—'}d DOM</span>
+            <span className="mono">{fmtPct(cityLatest.turnoverRate, false, 1)}</span>
           </div>
         </div>
       </section>
@@ -250,9 +194,9 @@ export default function OverviewView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">San Francisco Neighborhood Atlas</h2>
+              <h2 className="card-title">Neighborhood Map</h2>
               <p className="card-subtitle">
-                {mapMetric.description} Click any neighborhood to inspect or compare.
+                {fmtMonth(summary?.meta?.latestRedfinPeriod)} · {propertyType}
               </p>
             </div>
             <select
@@ -286,17 +230,16 @@ export default function OverviewView({
               <div className="card-header" style={{ marginBottom: 12 }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent-primary)', fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                    <MapPin size={13} /> Neighborhood Spotlight
+                    <MapPin size={13} /> {selectedRow.district || 'San Francisco'}
                   </div>
                   <h3 className="card-title" style={{ marginTop: 2 }}>{selectedRow.name}</h3>
-                  <div className="card-subtitle">{propertyType} · {selectedRow.district || 'San Francisco'}</div>
                 </div>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   onClick={() => onOpenTrends(selectedRow.slug)}
                 >
-                  <TrendingUp size={13} /> Deep Dive
+                  <TrendingUp size={13} /> History
                 </button>
               </div>
 
@@ -310,26 +253,26 @@ export default function OverviewView({
                         {fmtPct(selectedRow.salePriceYoy, true)} YoY
                       </span>
                     ) : (
-                      'No YoY data'
+                      '—'
                     )}
                   </div>
                 </div>
                 <div className="verdict-stat">
-                  <div className="verdict-stat-label">Sale / List Ratio</div>
+                  <div className="verdict-stat-label">Sale / List</div>
                   <div className="verdict-stat-val">{fmtPct(selectedRow.saleToList, false, 1)}</div>
                   <div className="verdict-stat-sub">
-                    {fmtPct(selectedRow.pctAboveList, false, 0)} over ask · {selectedRow.medianDom ?? '—'}d DOM
+                    {fmtPct(selectedRow.pctAboveList, false, 0)} &gt; ask · {selectedRow.medianDom ?? '—'}d DOM
                   </div>
                 </div>
                 <div className="verdict-stat">
-                  <div className="verdict-stat-label">Monthly All-In PITI</div>
+                  <div className="verdict-stat-label">Monthly PITI</div>
                   <div className="verdict-stat-val">{fmtCurrency(selectedRow.effectiveMonthly)}</div>
                   <div className="verdict-stat-sub">
                     Rate-adj: {fmtCurrency(selectedRow.rateNormalizedPrice, true)}
                   </div>
                 </div>
                 <div className="verdict-stat">
-                  <div className="verdict-stat-label">Turnover &amp; Supply</div>
+                  <div className="verdict-stat-label">Turnover &amp; Vol</div>
                   <div className="verdict-stat-val">{fmtPct(selectedRow.turnoverRate, false, 1)}</div>
                   <div className="verdict-stat-sub">
                     {fmtNumber(selectedRow.homesSold)} sold / {fmtNumber(selectedRow.activeListings)} active
@@ -343,10 +286,8 @@ export default function OverviewView({
           <div className="card">
             <div className="card-header" style={{ marginBottom: 10 }}>
               <div>
-                <h3 className="card-title">Citywide Closing vs. New Listing Price</h3>
-                <p className="card-subtitle">
-                  Shaded gap highlights how far final SF closing prices clear above initial asking prices.
-                </p>
+                <h3 className="card-title">Citywide Closing vs. New Listing</h3>
+                <p className="card-subtitle">{propertyType}</p>
               </div>
             </div>
             <TimeSeriesChart
@@ -363,10 +304,7 @@ export default function OverviewView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Neighborhood Leaderboard ({filteredRows.length} neighborhoods)</h2>
-            <p className="card-subtitle">
-              Click column headers to rank; click any row to highlight on the map or launch its full history.
-            </p>
+            <h2 className="card-title">Neighborhoods ({filteredRows.length})</h2>
           </div>
           <div style={{ position: 'relative' }}>
             <Search

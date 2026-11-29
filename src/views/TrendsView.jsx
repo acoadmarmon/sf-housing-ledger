@@ -181,10 +181,7 @@ export default function TrendsView({
       <section className="card">
         <div className="card-header" style={{ marginBottom: 12 }}>
           <div>
-            <h2 className="card-title">Neighborhood Comparison Workbench</h2>
-            <p className="card-subtitle">
-              Overlay up to 6 San Francisco neighborhoods side-by-side across prices, listing volume, turnover rate, and Zillow ZHVI.
-            </p>
+            <h2 className="card-title">Neighborhood Comparison</h2>
           </div>
           <div className="filter-group">
             <select
@@ -230,7 +227,7 @@ export default function TrendsView({
               </span>
             );
           })}
-          {loading && <span style={{ fontSize: 12, color: 'var(--ink-muted)', alignSelf: 'center' }}>Loading series...</span>}
+          {loading && <span style={{ fontSize: 12, color: 'var(--ink-muted)', alignSelf: 'center' }}>Loading...</span>}
         </div>
       </section>
 
@@ -239,11 +236,9 @@ export default function TrendsView({
         <div className="card-header">
           <div>
             <h3 className="card-title">
-              {metric.label} {indexed ? '(Indexed, Start = 100)' : ''}
+              {metric.label} {indexed ? '(Indexed = 100)' : ''}
             </h3>
-            <p className="card-subtitle">
-              {metric.description} Filter: <strong>{propertyType}</strong>
-            </p>
+            <p className="card-subtitle">{propertyType}</p>
           </div>
           <div className="segmented" role="group" aria-label="Primary Metric">
             {TREND_METRICS.map((id) => (
@@ -272,8 +267,7 @@ export default function TrendsView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Sales Volume (Rolling 3-Month)</h3>
-              <p className="card-subtitle">Closed transaction count by neighborhood ({propertyType}).</p>
+              <h3 className="card-title">Sales Volume (3M)</h3>
             </div>
           </div>
           <TimeSeriesChart
@@ -286,8 +280,7 @@ export default function TrendsView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Market Absorption / Turnover Rate</h3>
-              <p className="card-subtitle">Homes Sold ÷ Active Listings (%). Spikes indicate rapid clearing &amp; tight supply.</p>
+              <h3 className="card-title">Turnover Rate (Sold / Active %)</h3>
             </div>
           </div>
           <TimeSeriesChart
@@ -298,14 +291,11 @@ export default function TrendsView({
         </div>
       </section>
 
-      {/* Zillow ZHVI Cross-Reference (2000–2026) */}
+      {/* Zillow ZHVI Cross-Reference */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h3 className="card-title">Zillow Home Value Index (ZHVI) — Smoothed Long-Run Benchmark</h3>
-            <p className="card-subtitle">
-              Seasonally adjusted typical home value ({zhviKey.toUpperCase()}) cross-checking Redfin transaction medians without mix-shift noise.
-            </p>
+            <h3 className="card-title">Zillow Home Value Index (ZHVI · {zhviKey.toUpperCase()})</h3>
           </div>
         </div>
         <TimeSeriesChart

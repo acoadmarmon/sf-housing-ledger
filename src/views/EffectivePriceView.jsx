@@ -173,10 +173,8 @@ export default function EffectivePriceView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Effective Price with Mortgage Rates</h2>
-            <p className="card-subtitle">
-              Nominal home prices only tell half the story. Adjust down payment and baseline rate to see true financing-adjusted affordability over time.
-            </p>
+            <h2 className="card-title">Mortgage-Adjusted Effective Price</h2>
+            <p className="card-subtitle">{activeBlock.label} · {propertyType}</p>
           </div>
           <select
             id="eff-neighborhood-select"
@@ -279,16 +277,16 @@ export default function EffectivePriceView({
           <div className="kpi-card">
             <div className="kpi-label">Nominal Closing Price</div>
             <div className="kpi-value">{fmtCurrency(latestPrice)}</div>
-            <div className="kpi-footer"><span>{activeBlock.label} ({propertyType})</span></div>
+            <div className="kpi-footer"><span>{activeBlock.label}</span></div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">
               <span>Rate-Normalized Price</span>
-              <span className="badge badge-hot">vs {assumptions.baselineRatePct}%</span>
+              <span className="badge badge-hot">@ {assumptions.baselineRatePct}%</span>
             </div>
             <div className="kpi-value">{fmtCurrency(latestRateNorm)}</div>
             <div className="kpi-footer">
-              <span>Rate penalty:</span>
+              <span>Rate delta:</span>
               <strong className="delta-up mono">
                 {latestPrice && latestRateNorm ? `+${fmtCurrency(latestRateNorm - latestPrice, true)}` : '—'}
               </strong>
@@ -307,12 +305,12 @@ export default function EffectivePriceView({
             </div>
           </div>
           <div className="kpi-card">
-            <div className="kpi-label">Income Needed (28% Rule)</div>
+            <div className="kpi-label">Income Needed (28% DTI)</div>
             <div className="kpi-value">
               {latestPiti ? `${fmtCurrency(Math.round((latestPiti.total * 12) / 0.28), true)}/yr` : '—'}
             </div>
             <div className="kpi-footer">
-              <span>Down payment ({assumptions.downPaymentPct}%):</span>
+              <span>Down ({assumptions.downPaymentPct}%):</span>
               <strong className="mono">{fmtCurrency(latestPrice * (assumptions.downPaymentPct / 100), true)}</strong>
             </div>
           </div>
@@ -324,10 +322,7 @@ export default function EffectivePriceView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Rate-Normalized Effective Price vs. Nominal Price</h3>
-              <p className="card-subtitle">
-                Shaded gap shows the hidden financing surcharge created when rates sit above your {assumptions.baselineRatePct}% baseline.
-              </p>
+              <h3 className="card-title">Rate-Normalized ({assumptions.baselineRatePct}%) vs. Nominal Price</h3>
             </div>
           </div>
           <TimeSeriesChart
@@ -343,9 +338,9 @@ export default function EffectivePriceView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Monthly All-In Payment History (PITI + HOA)</h3>
+              <h3 className="card-title">Monthly Payment (PITI + HOA)</h3>
               <p className="card-subtitle">
-                Includes {assumptions.downPaymentPct}% down, {assumptions.propertyTaxPct}% SF property tax, {assumptions.insuranceAnnualPct}% insurance &amp; HOA.
+                {assumptions.downPaymentPct}% down · {assumptions.propertyTaxPct}% tax · {assumptions.insuranceAnnualPct}% ins
               </p>
             </div>
           </div>
@@ -364,11 +359,8 @@ export default function EffectivePriceView({
         <div className="card-header">
           <div>
             <h3 className="card-title">
-              Mortgage Rate Sensitivity Matrix — {activeBlock.label} ({fmtCurrency(latestPrice, true)})
+              Rate Sensitivity — {activeBlock.label} ({fmtCurrency(latestPrice, true)})
             </h3>
-            <p className="card-subtitle">
-              How monthly payment, effective price, and household income required shift across mortgage rate scenarios.
-            </p>
           </div>
         </div>
         <div className="table-wrap">

@@ -273,10 +273,7 @@ export default function App() {
       <footer className="app-footer">
         <div className="app-footer-inner">
           <span>
-            Sources: Redfin Data Center (through {summary?.meta?.latestRedfinPeriod || '2026-10-31'}) · Zillow Research ZHVI · FRED MORTGAGE30US · DataSF Neighborhood Boundaries
-          </span>
-          <span>
-            Extensible architecture: add metrics in <code>src/registry/metrics.js</code>, views in <code>src/registry/views.js</code>, live adapters in <code>server/adapters/registry.js</code>
+            Redfin Data Center ({summary?.meta?.latestRedfinPeriod || '2026-10-31'}) · Zillow ZHVI · FRED MORTGAGE30US · DataSF · RentCast MLS
           </span>
         </div>
       </footer>

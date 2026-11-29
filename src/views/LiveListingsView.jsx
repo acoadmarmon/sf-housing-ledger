@@ -255,27 +255,22 @@ export default function LiveListingsView({
 
   return (
     <div className="stack-lg">
-      {/* Live Daily SQLite Database Telemetry Header */}
+      {/* Live Daily SQLite Database Header */}
       <section className="card">
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
               <span className={`badge ${dbStats?.mode === 'live-db' ? 'badge-good' : 'badge-amber'}`}>
                 <Database size={11} />{' '}
-                {dbStats?.mode === 'live-db' ? 'Live Daily SQLite DB (RentCast MLS)' : 'Demo Seed Mode'}
+                {dbStats?.mode === 'live-db' ? 'RentCast MLS DB' : 'Seeded'}
               </span>
               {dbStats?.lastRunDate && (
                 <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  Last synced: <strong className="mono">{dbStats.lastRunDate}</strong>
+                  Synced <strong className="mono">{dbStats.lastRunDate}</strong> · {latestRate.toFixed(2)}% 30Y
                 </span>
               )}
             </div>
-            <h2 className="card-title">Live SF Listings &amp; Likely Closing Cost Analyzer</h2>
-            <p className="card-subtitle">
-              Updated once daily via GitHub Actions (1 API call/day into SQLite). Every listing is adjusted by its
-              neighborhood &amp; home-type Redfin Sale-to-List ratio to project <strong>likely closing price</strong>,
-              cash to close, and monthly PITI at {latestRate.toFixed(2)}%.
-            </p>
+            <h2 className="card-title">Live SF Listings &amp; Closing Cost Model</h2>
           </div>
           <button
             type="button"
@@ -283,7 +278,7 @@ export default function LiveListingsView({
             className="btn btn-primary"
             onClick={() => setShowAddForm((v) => !v)}
           >
-            <PlusCircle size={14} /> {showAddForm ? 'Close Quick Analyzer' : 'Analyze Zillow / Redfin Listing'}
+            <PlusCircle size={14} /> {showAddForm ? 'Close' : '+ Add Listing'}
           </button>
         </div>
 
@@ -686,11 +681,8 @@ export default function LiveListingsView({
         <div className="card-header" style={{ marginBottom: 10 }}>
           <div>
             <h3 className="card-title">
-              Showing {Math.min(visibleListings.length, 100)} of {fmtNumber(visibleListings.length)} Listings
+              Listings ({Math.min(visibleListings.length, 100)} / {fmtNumber(visibleListings.length)})
             </h3>
-            <p className="card-subtitle">
-              Click any column header to sort; click any row to plot its Ask vs. Likely Closing Price onto its neighborhood&rsquo;s 5-year closing curve above.
-            </p>
           </div>
         </div>
 
