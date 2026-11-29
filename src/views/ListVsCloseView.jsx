@@ -60,15 +60,19 @@ export default function ListVsCloseView({
   const crossoverDate = sliced.length ? sliced[sliced.length - 1].date : summary?.meta?.latestRedfinPeriod;
   const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
 
-  const liveAgg = useMemo(
-    () =>
-      aggregateLiveListings(modeledLiveListings, {
-        propertyType,
-        slug: focusSlug,
-        liveDate,
-      }),
-    [modeledLiveListings, propertyType, focusSlug, liveDate]
-  );
+  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
+  const liveAgg = useMemo(() => {
+    const agg = aggregateLiveListings(modeledLiveListings, {
+      propertyType,
+      slug: focusSlug,
+      liveDate,
+    });
+    if (!agg) return null;
+    if (focusSlug === 'SF_CITY' && isTargetScoped) {
+      return { ...agg, medianListPrice: null, medianSalePrice: null, medianDom: null };
+    }
+    return agg;
+  }, [modeledLiveListings, propertyType, focusSlug, liveDate, isTargetScoped]);
 
   const spreadDollars =
     latest.medianSalePrice && latest.medianListPrice

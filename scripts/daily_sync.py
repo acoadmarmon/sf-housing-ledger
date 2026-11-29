@@ -16,7 +16,9 @@ Environment variables:
 """
 
 import json
+import math
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -31,11 +33,64 @@ from db import (
     ingest_active_listings,
     log_run,
     monthly_api_calls_used,
+    prune_non_target_listings,
     upsert_mortgage_rate,
 )
 
 PUBLIC_DATA_DIR = "public/data"
 SERVER_DATA_DIR = "server/data"
+DEFAULT_TARGET_NEIGHBORHOODS = "Glen Park,Noe Valley,Bernal Heights,St. Marys Park"
+
+
+def normalize_name(s: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+
+
+def resolve_target_neighborhoods(polys: list[tuple[str, list]]) -> list[str]:
+    raw = os.environ.get("TARGET_NEIGHBORHOODS", "").strip()
+    if raw.upper() == "ALL":
+        return []
+    raw = raw or DEFAULT_TARGET_NEIGHBORHOODS
+    wanted = [normalize_name(t) for t in raw.split(",") if t.strip()]
+    if not wanted:
+        return []
+
+    matched = []
+    for name, _ in polys:
+        norm = normalize_name(name)
+        if any(w == norm or w in norm or norm in w for w in wanted):
+            if name not in matched:
+                matched.append(name)
+    return matched
+
+
+def _haversine_mi(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 3958.8
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def compute_target_circle(polys: list[tuple[str, list]], target_names: list[str]) -> tuple[float, float, float] | None:
+    if not target_names:
+        return None
+    target_set = {t.lower() for t in target_names}
+    lats, lngs = [], []
+    for name, rings in polys:
+        if name.lower() in target_set:
+            for ring in rings:
+                for pt in ring:
+                    lngs.append(float(pt[0]))
+                    lats.append(float(pt[1]))
+    if not lats:
+        return None
+    clat = (min(lats) + max(lats)) / 2
+    clng = (min(lngs) + max(lngs)) / 2
+    max_d = max(_haversine_mi(clat, clng, la, lo) for la, lo in zip(lats, lngs))
+    radius = round(max_d + 0.25, 2)
+    return round(clat, 5), round(clng, 5), radius
 
 
 def normalize_property_type(raw: str | None) -> str:
@@ -114,8 +169,28 @@ def locate_sf_neighborhood(lat: float | None, lng: float | None, polys: list) ->
     return None
 
 
-def fetch_rentcast_sf(api_key: str, limit: int = 500) -> list[dict]:
-    url = f"https://api.rentcast.io/v1/listings/sale?city=San+Francisco&state=CA&status=Active&limit={min(limit, 500)}"
+def fetch_rentcast_sf(
+    api_key: str,
+    polys: list[tuple[str, list]],
+    target_names: list[str],
+    limit: int = 500,
+) -> tuple[list[dict], dict]:
+    circle = compute_target_circle(polys, target_names)
+    if circle:
+        clat, clng, radius = circle
+        url = (
+            f"https://api.rentcast.io/v1/listings/sale"
+            f"?latitude={clat}&longitude={clng}&radius={radius}"
+            f"&status=Active&limit={min(limit, 500)}&includeTotalCount=true"
+        )
+        query_desc = f"radius {radius}mi @ ({clat}, {clng})"
+    else:
+        url = (
+            f"https://api.rentcast.io/v1/listings/sale"
+            f"?city=San+Francisco&state=CA&status=Active&limit={min(limit, 500)}&includeTotalCount=true"
+        )
+        query_desc = "San Francisco citywide"
+
     req = urllib.request.Request(
         url,
         headers={
@@ -125,12 +200,11 @@ def fetch_rentcast_sf(api_key: str, limit: int = 500) -> list[dict]:
         },
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
+        total_hdr = resp.headers.get("X-Total-Count")
         items = json.loads(resp.read().decode("utf-8"))
 
-    polys = load_sf_polygons()
-    target_raw = os.environ.get("TARGET_NEIGHBORHOODS", "").strip()
-    targets = [t.strip().lower() for t in target_raw.split(",") if t.strip()]
-
+    target_norms = [normalize_name(t) for t in target_names]
+    raw_count = len(items) if isinstance(items, list) else 0
     normalized = []
     for i, it in enumerate(items if isinstance(items, list) else []):
         price = it.get("price")
@@ -141,8 +215,10 @@ def fetch_rentcast_sf(api_key: str, limit: int = 500) -> list[dict]:
         lat, lng = it.get("latitude"), it.get("longitude")
         geo_nhood = locate_sf_neighborhood(lat, lng, polys)
         nhood = geo_nhood or it.get("subdivision") or it.get("neighborhood") or it.get("zipCode") or "San Francisco"
-        if targets and not any(t in str(nhood).lower() for t in targets):
-            continue
+        if target_norms:
+            nhood_norm = normalize_name(str(nhood))
+            if not any(t == nhood_norm or t in nhood_norm or nhood_norm in t for t in target_norms):
+                continue
         addr = it.get("addressLine1") or it.get("formattedAddress") or "San Francisco, CA"
         full_addr = it.get("formattedAddress") or f"{addr}, San Francisco, CA"
         hoa = (it.get("hoa") or {}).get("fee") if isinstance(it.get("hoa"), dict) else it.get("hoaFee")
@@ -163,7 +239,12 @@ def fetch_rentcast_sf(api_key: str, limit: int = 500) -> list[dict]:
             "lng": lng,
             "url": f"https://www.zillow.com/homes/{urllib.parse.quote(full_addr)}_rb/",
         })
-    return normalized
+    meta = {
+        "query_desc": query_desc,
+        "raw_returned": raw_count,
+        "x_total_count": int(total_hdr) if total_hdr and total_hdr.isdigit() else None,
+    }
+    return normalized, meta
 
 
 def update_summary_rates(obs_date: str | None, rate30: float | None, rate15: float | None):
@@ -188,6 +269,10 @@ def main():
     run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ym = run_date[:7]
     conn = get_conn(DEFAULT_DB_PATH)
+    polys = load_sf_polygons()
+    target_names = resolve_target_neighborhoods(polys)
+    scope_label = ", ".join(target_names) if target_names else "SF Citywide"
+    print(f"[Config] Target scope: {scope_label}", flush=True)
 
     # 1. Refresh FRED mortgage rates (free, unlimited)
     rate30_date, rate30, rate15 = None, None, None
@@ -251,8 +336,14 @@ def main():
         print(f"[RentCast] {msg}", flush=True)
     else:
         try:
-            items = fetch_rentcast_sf(api_key, limit=500)
+            items, meta = fetch_rentcast_sf(api_key, polys, target_names, limit=500)
+            pruned = prune_non_target_listings(conn, target_names) if target_names else 0
             stats = ingest_active_listings(conn, items, run_date, "RentCast Live MLS")
+            total_str = (
+                f"{meta['raw_returned']}/{meta['x_total_count']} in circle"
+                if meta.get("x_total_count") is not None
+                else f"{meta['raw_returned']} returned"
+            )
             log_run(
                 conn,
                 run_date=run_date,
@@ -262,11 +353,14 @@ def main():
                 stats=stats,
                 rate30=rate30,
                 rate15=rate15,
-                notes=f"Synced {stats['active_count']} active SF listings ({stats['new_count']} new, {stats['price_drop_count']} price drops, {stats['off_market_count']} off-market).",
+                notes=(
+                    f"[{scope_label}] Synced {stats['active_count']} active ({total_str}; "
+                    f"new={stats['new_count']}, drops={stats['price_drop_count']}, off={stats['off_market_count']})."
+                ),
             )
             print(
-                f"[RentCast] Synced {stats['active_count']} active SF listings "
-                f"(new={stats['new_count']}, drops={stats['price_drop_count']}, off={stats['off_market_count']}). "
+                f"[RentCast] {meta['query_desc']} -> {total_str} -> kept {stats['active_count']} in target neighborhoods "
+                f"(pruned={pruned}, new={stats['new_count']}, drops={stats['price_drop_count']}, off={stats['off_market_count']}). "
                 f"Monthly calls: {used_this_month + 1}/{MONTHLY_RENTCAST_CAP}.",
                 flush=True,
             )
@@ -285,7 +379,12 @@ def main():
 
     # 3. Export SQLite DB to static JSON for GitHub Pages
     out_public = os.path.join(PUBLIC_DATA_DIR, "live_listings.json")
-    payload = export_live_json(conn, out_public, os.path.join(PUBLIC_DATA_DIR, "sample_listings.json"))
+    payload = export_live_json(
+        conn,
+        out_public,
+        os.path.join(PUBLIC_DATA_DIR, "sample_listings.json"),
+        target_neighborhoods=target_names,
+    )
     print(
         f"[Export] Wrote {out_public}: mode={payload['dbStats']['mode']}, "
         f"active={payload['dbStats']['activeCount']}, offMarket={payload['dbStats']['offMarketCount']}, "

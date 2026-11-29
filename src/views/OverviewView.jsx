@@ -99,9 +99,10 @@ export default function OverviewView({
   };
 
   const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
+  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
   const cityLiveAgg = useMemo(
-    () => aggregateLiveListings(modeledLiveListings, { propertyType, slug: 'SF_CITY', liveDate }),
-    [modeledLiveListings, propertyType, liveDate]
+    () => (isTargetScoped ? null : aggregateLiveListings(modeledLiveListings, { propertyType, slug: 'SF_CITY', liveDate })),
+    [modeledLiveListings, propertyType, liveDate, isTargetScoped]
   );
 
   const { cityTrendSeries, cityCrossoverDate } = useMemo(() => {

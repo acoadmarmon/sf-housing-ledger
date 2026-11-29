@@ -29,8 +29,10 @@ export default function TrendsView({
 }) {
   const [selectedSlugs, setSelectedSlugs] = useState(() =>
     initialSlug
-      ? [initialSlug, 'noe-valley', 'mission-district', 'pacific-heights'].filter((v, i, a) => a.indexOf(v) === i).slice(0, 4)
-      : ['noe-valley', 'pacific-heights', 'mission-district', 'inner-sunset']
+      ? [initialSlug, 'noe-valley', 'glen-park', 'bernal-heights', 'st-marys-park']
+          .filter((v, i, a) => a.indexOf(v) === i)
+          .slice(0, 4)
+      : ['noe-valley', 'glen-park', 'bernal-heights', 'st-marys-park']
   );
   const [includeCity, setIncludeCity] = useState(true);
   const [metricId, setMetricId] = useState('medianSalePrice');
@@ -97,16 +99,19 @@ export default function TrendsView({
     return pts.map((p) => ({ ...p, value: (p.value / base) * 100 }));
   };
 
-  // Precompute live DB aggregate per selected neighborhood + citywide
+  // Precompute live DB aggregate per selected neighborhood (+ citywide only when DB is citywide)
+  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
   const liveAggBySlug = useMemo(() => {
     const out = {};
     if (!modeledLiveListings.length) return out;
-    out.SF_CITY = aggregateLiveListings(modeledLiveListings, { propertyType, slug: 'SF_CITY', liveDate });
+    if (!isTargetScoped) {
+      out.SF_CITY = aggregateLiveListings(modeledLiveListings, { propertyType, slug: 'SF_CITY', liveDate });
+    }
     for (const slug of selectedSlugs) {
       out[slug] = aggregateLiveListings(modeledLiveListings, { propertyType, slug, liveDate });
     }
     return out;
-  }, [modeledLiveListings, propertyType, selectedSlugs, liveDate]);
+  }, [modeledLiveListings, propertyType, selectedSlugs, liveDate, isTargetScoped]);
 
   const pickLiveMetricValue = (agg, isCity = false) => {
     if (!agg) return null;

@@ -88,16 +88,20 @@ export default function EffectivePriceView({
   const crossoverDate = latestPoint.date || summary?.meta?.latestRedfinPeriod;
   const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
 
-  const liveAgg = useMemo(
-    () =>
-      aggregateLiveListings(modeledLiveListings, {
-        propertyType,
-        slug: focusSlug,
-        liveDate,
-        mortgageRate: latestRate,
-      }),
-    [modeledLiveListings, propertyType, focusSlug, liveDate, latestRate]
-  );
+  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
+  const liveAgg = useMemo(() => {
+    const agg = aggregateLiveListings(modeledLiveListings, {
+      propertyType,
+      slug: focusSlug,
+      liveDate,
+      mortgageRate: latestRate,
+    });
+    if (!agg) return null;
+    if (focusSlug === 'SF_CITY' && isTargetScoped) {
+      return { ...agg, medianSalePrice: null, rateNorm: null, pitiTotal: null, pitiPi: null };
+    }
+    return agg;
+  }, [modeledLiveListings, propertyType, focusSlug, liveDate, latestRate, isTargetScoped]);
 
   const latestPrice = latestPoint.medianSalePrice || 0;
   const latestPiti = latestPrice ? calcMonthlyPITI(latestPrice, latestRate, propertyType, assumptions) : null;

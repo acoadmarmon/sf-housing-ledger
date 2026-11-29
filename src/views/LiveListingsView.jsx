@@ -358,7 +358,11 @@ export default function LiveListingsView({
               <div className="kpi-value">{fmtNumber(dbStats.activeCount)}</div>
               <div className="kpi-footer">
                 <span>New today: {fmtNumber(dbStats.newTodayCount)}</span>
-                <span className="mono">SF Citywide</span>
+                <span className="mono" title={dbStats.targetNeighborhoods?.join(', ') || 'SF Citywide'}>
+                  {dbStats.targetNeighborhoods?.length
+                    ? `${dbStats.targetNeighborhoods.length} Target Nhoods`
+                    : 'SF Citywide'}
+                </span>
               </div>
             </div>
             <div className="kpi-card">

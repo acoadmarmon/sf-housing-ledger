@@ -216,6 +216,26 @@ def ingest_active_listings(conn: sqlite3.Connection, items: list[dict], run_date
     }
 
 
+def prune_non_target_listings(conn: sqlite3.Connection, allowed_names: list[str]) -> int:
+    """Remove listings outside the configured target neighborhoods so off-market/stats stay clean."""
+    if not allowed_names:
+        return 0
+    allowed_set = {n.strip().lower() for n in allowed_names if n.strip()}
+    rows = conn.execute("SELECT listing_id, neighborhood FROM listings").fetchall()
+    to_remove = [
+        r["listing_id"]
+        for r in rows
+        if (r["neighborhood"] or "").strip().lower() not in allowed_set
+    ]
+    if not to_remove:
+        return 0
+    for lid in to_remove:
+        conn.execute("DELETE FROM listing_price_history WHERE listing_id = ?", (lid,))
+        conn.execute("DELETE FROM listings WHERE listing_id = ?", (lid,))
+    conn.commit()
+    return len(to_remove)
+
+
 def log_run(conn: sqlite3.Connection, *, run_date: str, source: str, status: str,
             api_calls_used: int = 0, stats: dict | None = None,
             rate30: float | None = None, rate15: float | None = None, notes: str = ""):
@@ -246,7 +266,12 @@ def log_run(conn: sqlite3.Connection, *, run_date: str, source: str, status: str
     conn.commit()
 
 
-def export_live_json(conn: sqlite3.Connection, out_path: str, fallback_sample_path: str | None = None):
+def export_live_json(
+    conn: sqlite3.Connection,
+    out_path: str,
+    fallback_sample_path: str | None = None,
+    target_neighborhoods: list[str] | None = None,
+):
     """Export SQLite database contents into a compact static JSON payload for GitHub Pages."""
     ym = datetime.now(timezone.utc).strftime("%Y-%m")
     used_month = monthly_api_calls_used(conn, ym)
@@ -330,6 +355,7 @@ def export_live_json(conn: sqlite3.Connection, out_path: str, fallback_sample_pa
     payload = {
         "dbStats": {
             "mode": mode,
+            "targetNeighborhoods": target_neighborhoods or [],
             "lastRunAt": last_run["ran_at"] if last_run else datetime.now(timezone.utc).isoformat(),
             "lastRunDate": last_run["run_date"] if last_run else datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "lastRunStatus": last_run["status"] if last_run else "seeded",
