@@ -199,6 +199,7 @@ export function modelListingClosing(listing, matchedNhood, cityFallback, mortgag
     hoaMonthly,
     matchedSlug: matchedNhood?.slug || null,
     matchedNeighborhoodName: matchedNhood?.name || listing.neighborhood || 'San Francisco',
+    matchedDistrict: matchedNhood?.district || '',
     benchmarkSource,
     saleToListRatioPct: Number(rawRatio.toFixed(1)),
     likelyClosingPrice,
@@ -218,6 +219,114 @@ export function modelListingClosing(listing, matchedNhood, cityFallback, mortgag
     vsNhoodPpsfPct,
     signal,
   };
+}
+
+function calcMeanStd(values) {
+  const valid = values.filter((v) => v != null && Number.isFinite(Number(v))).map(Number);
+  const n = valid.length;
+  if (n < 2) return null;
+  const mean = valid.reduce((a, b) => a + b, 0) / n;
+  const variance = valid.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1);
+  const std = Math.sqrt(variance);
+  if (!std || !Number.isFinite(std)) return null;
+  return { mean, std, n };
+}
+
+/**
+ * Compute how many standard deviations each listing's likelyClosingPrice sits
+ * from its peer mean (Neighborhood + Type if n>=3 -> Neighborhood All if n>=3 -> SF Type -> SF All).
+ */
+export function attachClosingZScores(listings = []) {
+  if (!listings.length) return [];
+
+  const byNhoodType = new Map();
+  const byNhood = new Map();
+  const byType = new Map();
+  const allVals = [];
+
+  for (const l of listings) {
+    const v = l.likelyClosingPrice;
+    if (v == null || !Number.isFinite(v)) continue;
+    allVals.push(v);
+    const slug = l.matchedSlug || l.matchedNeighborhoodName || 'sf';
+    const pt = l.propertyType || 'All Residential';
+    const ntKey = `${slug}::${pt}`;
+    if (!byNhoodType.has(ntKey)) byNhoodType.set(ntKey, []);
+    byNhoodType.get(ntKey).push(v);
+    if (!byNhood.has(slug)) byNhood.set(slug, []);
+    byNhood.get(slug).push(v);
+    if (!byType.has(pt)) byType.set(pt, []);
+    byType.get(pt).push(v);
+  }
+
+  const statsNT = new Map();
+  for (const [k, vals] of byNhoodType.entries()) {
+    if (vals.length >= 3) {
+      const s = calcMeanStd(vals);
+      if (s) statsNT.set(k, s);
+    }
+  }
+  const statsN = new Map();
+  for (const [k, vals] of byNhood.entries()) {
+    if (vals.length >= 3) {
+      const s = calcMeanStd(vals);
+      if (s) statsN.set(k, s);
+    }
+  }
+  const statsT = new Map();
+  for (const [k, vals] of byType.entries()) {
+    if (vals.length >= 3) {
+      const s = calcMeanStd(vals);
+      if (s) statsT.set(k, s);
+    }
+  }
+  const statsAll = calcMeanStd(allVals);
+
+  return listings.map((l) => {
+    const v = l.likelyClosingPrice;
+    if (v == null || !Number.isFinite(v)) {
+      return { ...l, zScore: null, peerMeanClose: null, peerStdClose: null, peerCount: 0, zScoreScope: '' };
+    }
+    const slug = l.matchedSlug || l.matchedNeighborhoodName || 'sf';
+    const pt = l.propertyType || 'All Residential';
+    const shortPt = pt.replace(' Residential', '');
+    const nhoodName = l.matchedNeighborhoodName || 'San Francisco';
+
+    let stats = statsNT.get(`${slug}::${pt}`);
+    let scope = stats ? `${nhoodName} · ${shortPt} (n=${stats.n})` : '';
+    if (!stats) {
+      stats = statsN.get(slug);
+      scope = stats ? `${nhoodName} · All (n=${stats.n})` : '';
+    }
+    if (!stats) {
+      stats = statsT.get(pt);
+      scope = stats ? `SF ${shortPt} (n=${stats.n})` : '';
+    }
+    if (!stats && statsAll) {
+      stats = statsAll;
+      scope = `SF All (n=${stats.n})`;
+    }
+
+    if (!stats) {
+      return { ...l, zScore: null, peerMeanClose: null, peerStdClose: null, peerCount: 0, zScoreScope: '' };
+    }
+
+    const z = Number(((v - stats.mean) / stats.std).toFixed(2));
+    return {
+      ...l,
+      zScore: z,
+      peerMeanClose: Math.round(stats.mean),
+      peerStdClose: Math.round(stats.std),
+      peerCount: stats.n,
+      zScoreScope: scope,
+    };
+  });
+}
+
+export function fmtZScore(z) {
+  if (z === null || z === undefined || Number.isNaN(Number(z))) return '—';
+  const n = Number(z);
+  return `${n >= 0 ? '+' : ''}${n.toFixed(2)}σ`;
 }
 
 export function parseRedfinCsv(csvText) {

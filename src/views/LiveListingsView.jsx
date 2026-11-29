@@ -9,12 +9,15 @@ import {
   CheckCircle2,
   Search,
   TrendingDown,
+  X,
 } from 'lucide-react';
 import TimeSeriesChart from '../components/TimeSeriesChart';
 import { PROPERTY_TYPES } from '../registry/metrics';
 import { fmtCurrency, fmtPct, fmtNumber } from '../utils/mortgage';
 import {
+  attachClosingZScores,
   buildNeighborhoodLookup,
+  fmtZScore,
   matchNeighborhood,
   modelListingClosing,
   parseRedfinCsv,
@@ -84,7 +87,7 @@ export default function LiveListingsView({
 
   const nhoodLookup = useMemo(() => buildNeighborhoodLookup(neighborhoods), [neighborhoods]);
 
-  // Select source dataset and run closing-cost modeling across all rows
+  // Select source dataset and run closing-cost modeling + peer z-scores across all rows
   const modeledListings = useMemo(() => {
     let raw = [];
     if (sourceMode === 'csv') {
@@ -96,10 +99,12 @@ export default function LiveListingsView({
       raw = [...customListings, ...dbActive];
     }
 
-    const enriched = raw.map((item) => {
-      const matched = matchNeighborhood(item.neighborhood, item.zip, nhoodLookup);
-      return modelListingClosing(item, matched, summary?.city, latestRate, assumptions);
-    });
+    const enriched = attachClosingZScores(
+      raw.map((item) => {
+        const matched = matchNeighborhood(item.neighborhood, item.zip, nhoodLookup);
+        return modelListingClosing(item, matched, summary?.city, latestRate, assumptions);
+      })
+    );
 
     if (sourceMode === 'db-drops') {
       return enriched.filter((x) => (x.priceDropAmount || 0) > 0);
@@ -107,15 +112,31 @@ export default function LiveListingsView({
     return enriched;
   }, [sourceMode, csvListings, customListings, liveDb, nhoodLookup, summary, latestRate, assumptions]);
 
-  // Distinct matched neighborhoods present in current listings for quick dropdown filtering
+  // Distinct matched neighborhoods present in current listings (filtered by property type)
   const availableNhoods = useMemo(() => {
     const counts = new Map();
     for (const l of modeledListings) {
+      if (propertyType !== 'All Residential' && l.propertyType !== propertyType) continue;
       const nm = l.matchedNeighborhoodName || 'San Francisco';
       counts.set(nm, (counts.get(nm) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [modeledListings]);
+  }, [modeledListings, propertyType]);
+
+  // Quick-select neighborhood pills: if user is typing a neighborhood name, surface matching neighborhoods; otherwise top 10
+  const quickNhoodChips = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (q) {
+      const matching = availableNhoods.filter(([name]) => name.toLowerCase().includes(q));
+      if (matching.length) return matching.slice(0, 10);
+    }
+    const top = availableNhoods.slice(0, 10);
+    if (nhoodFilter !== 'ALL' && !top.some(([n]) => n === nhoodFilter)) {
+      const found = availableNhoods.find(([n]) => n === nhoodFilter);
+      if (found) return [found, ...top.slice(0, 9)];
+    }
+    return top;
+  }, [availableNhoods, searchText, nhoodFilter]);
 
   const visibleListings = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -124,8 +145,10 @@ export default function LiveListingsView({
       if (nhoodFilter !== 'ALL' && l.matchedNeighborhoodName !== nhoodFilter) return false;
       if (
         q &&
-        !l.address.toLowerCase().includes(q) &&
+        !(l.address || '').toLowerCase().includes(q) &&
         !(l.matchedNeighborhoodName || '').toLowerCase().includes(q) &&
+        !(l.neighborhood || '').toLowerCase().includes(q) &&
+        !(l.matchedDistrict || '').toLowerCase().includes(q) &&
         !(l.zip || '').includes(q)
       ) {
         return false;
@@ -142,6 +165,17 @@ export default function LiveListingsView({
       return sortBy.dir === 'asc' ? av - bv : bv - av;
     });
   }, [modeledListings, propertyType, nhoodFilter, searchText, sortBy]);
+
+  const visibleStats = useMemo(() => {
+    const vals = visibleListings.map((l) => l.likelyClosingPrice).filter((v) => v != null && Number.isFinite(v));
+    if (!vals.length) return null;
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const std =
+      vals.length >= 2
+        ? Math.sqrt(vals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (vals.length - 1))
+        : null;
+    return { count: vals.length, meanClose: Math.round(mean), stdClose: std ? Math.round(std) : null };
+  }, [visibleListings]);
 
   const selectedListing = useMemo(
     () => visibleListings.find((l) => l.id === selectedListingId) || visibleListings[0] || null,
@@ -391,35 +425,123 @@ export default function LiveListingsView({
             </button>
           </div>
 
-          <div className="filter-group">
+          <div className="filter-group" style={{ flex: '1 1 320px', justifyContent: 'flex-end' }}>
             <select
+              id="live-nhood-select"
               className="select"
               value={nhoodFilter}
               onChange={(e) => setNhoodFilter(e.target.value)}
               aria-label="Filter by neighborhood"
+              style={{ flex: '1 1 170px', minWidth: 0 }}
             >
-              <option value="ALL">All Neighborhoods ({modeledListings.length})</option>
+              <option value="ALL">All Neighborhoods ({availableNhoods.reduce((a, [, c]) => a + c, 0)})</option>
               {availableNhoods.map(([name, cnt]) => (
                 <option key={name} value={name}>
                   {name} ({cnt})
                 </option>
               ))}
             </select>
-            <div style={{ position: 'relative' }}>
+            <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0, maxWidth: '100%' }}>
               <Search
                 size={13}
                 style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-muted)' }}
               />
               <input
+                id="live-listing-search"
                 className="input"
-                style={{ paddingLeft: 28, width: 200 }}
-                placeholder="Search address or ZIP..."
+                style={{ paddingLeft: 28, paddingRight: searchText ? 28 : 10, width: '100%' }}
+                placeholder="Search neighborhood, address, ZIP..."
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
               />
+              {searchText && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchText('')}
+                  style={{
+                    position: 'absolute',
+                    right: 6,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--ink-muted)',
+                    cursor: 'pointer',
+                    padding: 2,
+                    display: 'inline-flex',
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
             </div>
           </div>
         </div>
+
+        {/* Quick Neighborhood Filter Pills + Filtered Mean / Std Dev Strip */}
+        {quickNhoodChips.length > 0 && (
+          <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${nhoodFilter === 'ALL' ? 'btn-ink' : ''}`}
+              onClick={() => setNhoodFilter('ALL')}
+            >
+              All ({availableNhoods.reduce((a, [, c]) => a + c, 0)})
+            </button>
+            {quickNhoodChips.map(([name, cnt]) => (
+              <button
+                key={name}
+                type="button"
+                className={`btn btn-sm ${nhoodFilter === name ? 'btn-primary' : ''}`}
+                onClick={() => setNhoodFilter(nhoodFilter === name ? 'ALL' : name)}
+              >
+                {name} ({cnt})
+              </button>
+            ))}
+            {(nhoodFilter !== 'ALL' || searchText) && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setNhoodFilter('ALL');
+                  setSearchText('');
+                }}
+              >
+                <X size={12} /> Reset
+              </button>
+            )}
+          </div>
+        )}
+
+        {visibleStats && (
+          <div
+            style={{
+              marginTop: 10,
+              padding: '8px 12px',
+              background: 'var(--bg-well)',
+              borderRadius: 'var(--radius-sm)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '6px 16px',
+              fontSize: 12,
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            <span>
+              Filtered: <strong className="mono">{fmtNumber(visibleStats.count)}</strong>
+              {nhoodFilter !== 'ALL' ? ` in ${nhoodFilter}` : ''}
+            </span>
+            <span>
+              Mean Likely Close: <strong className="mono">{fmtCurrency(visibleStats.meanClose, true)}</strong>
+            </span>
+            {visibleStats.stdClose != null && (
+              <span>
+                Std Dev (σ): <strong className="mono">{fmtCurrency(visibleStats.stdClose, true)}</strong>
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Redfin CSV Dropzone */}
         {sourceMode === 'csv' && (
@@ -586,6 +708,20 @@ export default function LiveListingsView({
                   >
                     {selectedListing.signal}
                   </span>
+                  {selectedListing.zScore != null && (
+                    <span
+                      className={`badge ${
+                        selectedListing.zScore <= -0.5
+                          ? 'badge-good'
+                          : selectedListing.zScore >= 0.75
+                          ? 'badge-hot'
+                          : 'badge-neutral'
+                      }`}
+                      title={`Peer mean ${fmtCurrency(selectedListing.peerMeanClose, true)}, std dev ${fmtCurrency(selectedListing.peerStdClose, true)} (${selectedListing.zScoreScope})`}
+                    >
+                      {fmtZScore(selectedListing.zScore)} vs mean
+                    </span>
+                  )}
                   {(selectedListing.priceDropAmount || 0) > 0 && (
                     <span className="badge badge-good">
                       <TrendingDown size={11} /> -{fmtCurrency(selectedListing.priceDropAmount, true)} drop
@@ -635,7 +771,7 @@ export default function LiveListingsView({
                     dom: l.dom,
                     label: l.address,
                     sublabel: `${l.propertyType.replace(' Residential', '')}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
-                    detail: `Ask ${fmtCurrency(l.listPrice, true)} → Close ${fmtCurrency(l.likelyClosingPrice, true)} · ${l.dom ?? 0}d DOM`,
+                    detail: `Ask ${fmtCurrency(l.listPrice, true)} → Close ${fmtCurrency(l.likelyClosingPrice, true)}${l.zScore != null ? ` (${fmtZScore(l.zScore)})` : ''} · ${l.dom ?? 0}d DOM`,
                     listing: l,
                   }))}
                 onScatterClick={(pt) => pt.listing && setSelectedListingId(pt.listing.id)}
@@ -673,6 +809,7 @@ export default function LiveListingsView({
                 <div className="verdict-stat-sub">
                   {selectedListing.expectedOverAsk >= 0 ? '+' : ''}
                   {fmtCurrency(selectedListing.expectedOverAsk, true)} ({fmtPct(selectedListing.expectedOverAskPct, true)})
+                  {selectedListing.zScore != null ? ` · ${fmtZScore(selectedListing.zScore)}` : ''}
                 </div>
               </div>
               <div className="verdict-stat">
@@ -692,34 +829,42 @@ export default function LiveListingsView({
             </div>
 
             <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', borderTop: '1px solid var(--border-subtle)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              {selectedListing.zScore != null && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <span>Std Dev from Mean ({selectedListing.zScoreScope}):</span>
+                  <strong className={`mono ${selectedListing.zScore <= 0 ? 'delta-down' : 'delta-up'}`} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    {fmtZScore(selectedListing.zScore)} (μ {fmtCurrency(selectedListing.peerMeanClose, true)} · σ {fmtCurrency(selectedListing.peerStdClose, true)})
+                  </strong>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                 <span>Neighborhood Median Closing ({selectedListing.matchedNeighborhoodName}):</span>
                 <strong className="mono">{fmtCurrency(selectedListing.nhoodMedianSale)}</strong>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                 <span>Likely Close vs. Neighborhood Median:</span>
                 <strong className={`mono ${(selectedListing.vsNhoodMedianPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
                   {fmtPct(selectedListing.vsNhoodMedianPct, true)}
                 </strong>
               </div>
               {selectedListing.likelyClosePpsf && selectedListing.nhoodMedianPpsf && (
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                   <span>Likely Close $/SqFt vs. Nhood (${Math.round(selectedListing.nhoodMedianPpsf)}/sf):</span>
                   <strong className={`mono ${(selectedListing.vsNhoodPpsfPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
                     ${selectedListing.likelyClosePpsf}/sf ({fmtPct(selectedListing.vsNhoodPpsfPct, true)})
                   </strong>
                 </div>
               )}
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                 <span>Rate-Normalized Price ({assumptions.baselineRatePct}% baseline):</span>
                 <strong className="mono">{fmtCurrency(selectedListing.rateNormalizedClose)}</strong>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                 <span>SF Transfer Tax (typically seller-paid):</span>
                 <span className="mono">{fmtCurrency(selectedListing.sfTransferTax)}</span>
               </div>
               {selectedListing.firstSeenAt && (
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                   <span>Tracked in SQLite DB since:</span>
                   <span className="mono">{selectedListing.firstSeenAt}</span>
                 </div>
@@ -748,6 +893,7 @@ export default function LiveListingsView({
                 <th className="num" onClick={() => toggleSort('listPrice')}>List Price</th>
                 <th className="num" onClick={() => toggleSort('saleToListRatioPct')}>Nhood S/L</th>
                 <th className="num" onClick={() => toggleSort('likelyClosingPrice')}>Likely Close</th>
+                <th className="num" onClick={() => toggleSort('zScore')}>vs Mean (<span style={{ textTransform: 'none' }}>σ</span>)</th>
                 <th className="num" onClick={() => toggleSort('totalCashToClose')}>Cash to Close</th>
                 <th className="num" onClick={() => toggleSort('dom')}>DOM</th>
                 <th className="num" onClick={() => toggleSort('vsNhoodMedianPct')}>vs Median</th>
@@ -780,6 +926,26 @@ export default function LiveListingsView({
                   </td>
                   <td className="num" style={{ fontWeight: 700, color: 'var(--accent-primary)' }}>
                     {fmtCurrency(item.likelyClosingPrice, true)}
+                  </td>
+                  <td
+                    className="num"
+                    title={
+                      item.zScore != null
+                        ? `${item.zScoreScope} · Mean ${fmtCurrency(item.peerMeanClose, true)} · σ ${fmtCurrency(item.peerStdClose, true)}`
+                        : ''
+                    }
+                  >
+                    {item.zScore != null ? (
+                      <span
+                        className={`badge ${
+                          item.zScore <= -0.5 ? 'badge-good' : item.zScore >= 0.75 ? 'badge-hot' : 'badge-neutral'
+                        }`}
+                      >
+                        {fmtZScore(item.zScore)}
+                      </span>
+                    ) : (
+                      '—'
+                    )}
                   </td>
                   <td className="num">{fmtCurrency(item.totalCashToClose, true)}</td>
                   <td className="num">{item.dom != null ? `${item.dom}d` : '—'}</td>
@@ -820,7 +986,7 @@ export default function LiveListingsView({
               ))}
               {!visibleListings.length && (
                 <tr>
-                  <td colSpan={10} style={{ textAlign: 'center', padding: 28, color: 'var(--ink-muted)' }}>
+                  <td colSpan={11} style={{ textAlign: 'center', padding: 28, color: 'var(--ink-muted)' }}>
                     {sourceMode === 'db-drops'
                       ? 'No price drops detected yet — price drops will appear automatically as daily snapshots accumulate.'
                       : sourceMode === 'db-off'

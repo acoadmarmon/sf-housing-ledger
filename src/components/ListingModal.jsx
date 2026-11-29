@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { X, ExternalLink, ArrowRight, TrendingDown } from 'lucide-react';
 import { fmtCurrency, fmtPct, fmtNumber } from '../utils/mortgage';
+import { fmtZScore } from '../utils/closingModel';
 
 export default function ListingModal({
   listing,
@@ -63,6 +64,15 @@ export default function ListingModal({
               >
                 {listing.signal}
               </span>
+              {listing.zScore != null && (
+                <span
+                  className={`badge ${
+                    listing.zScore <= -0.5 ? 'badge-good' : listing.zScore >= 0.75 ? 'badge-hot' : 'badge-neutral'
+                  }`}
+                >
+                  {fmtZScore(listing.zScore)} vs mean
+                </span>
+              )}
               {(listing.priceDropAmount || 0) > 0 && (
                 <span className="badge badge-good">
                   <TrendingDown size={11} /> -{fmtCurrency(listing.priceDropAmount, true)}
@@ -138,33 +148,41 @@ export default function ListingModal({
             gap: 6,
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
             <span>Sale-to-List Benchmark ({listing.benchmarkSource}):</span>
             <strong className="mono">{fmtPct(listing.saleToListRatioPct, false, 1)}</strong>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          {listing.zScore != null && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+              <span>Std Dev from Mean ({listing.zScoreScope}):</span>
+              <strong className={`mono ${listing.zScore <= 0 ? 'delta-down' : 'delta-up'}`}>
+                {fmtZScore(listing.zScore)} (μ {fmtCurrency(listing.peerMeanClose, true)} · σ {fmtCurrency(listing.peerStdClose, true)})
+              </strong>
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
             <span>Neighborhood Median Closing ({listing.matchedNeighborhoodName}):</span>
             <strong className="mono">{fmtCurrency(listing.nhoodMedianSale)}</strong>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
             <span>Likely Close vs. Neighborhood Median:</span>
             <strong className={`mono ${(listing.vsNhoodMedianPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
               {fmtPct(listing.vsNhoodMedianPct, true)}
             </strong>
           </div>
           {listing.likelyClosePpsf && listing.nhoodMedianPpsf && (
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
               <span>Likely Close $/SqFt vs. Nhood (${Math.round(listing.nhoodMedianPpsf)}/sf):</span>
               <strong className={`mono ${(listing.vsNhoodPpsfPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
                 ${listing.likelyClosePpsf}/sf ({fmtPct(listing.vsNhoodPpsfPct, true)})
               </strong>
             </div>
           )}
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
             <span>Rate-Normalized Price ({assumptions.baselineRatePct}% base):</span>
             <strong className="mono">{fmtCurrency(listing.rateNormalizedClose)}</strong>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
             <span>SF Transfer Tax (seller-paid norm):</span>
             <span className="mono">{fmtCurrency(listing.sfTransferTax)}</span>
           </div>

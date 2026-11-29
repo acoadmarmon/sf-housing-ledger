@@ -4,6 +4,7 @@ import { DASHBOARD_VIEWS } from './registry/views';
 import { PROPERTY_TYPES, TIME_HORIZONS } from './registry/metrics';
 import { DEFAULT_ASSUMPTIONS } from './utils/mortgage';
 import {
+  attachClosingZScores,
   buildNeighborhoodLookup,
   matchNeighborhood,
   modelListingClosing,
@@ -93,10 +94,12 @@ export default function App() {
     if (!raw.length || !neighborhoods.length) return [];
     const lookup = buildNeighborhoodLookup(neighborhoods);
     const rate = liveDb?.dbStats?.rate30 || summary?.mortgageRates?.latest30 || 7.21;
-    return raw.map((item) => {
-      const matched = matchNeighborhood(item.neighborhood, item.zip, lookup);
-      return modelListingClosing(item, matched, summary?.city, rate, assumptions);
-    });
+    return attachClosingZScores(
+      raw.map((item) => {
+        const matched = matchNeighborhood(item.neighborhood, item.zip, lookup);
+        return modelListingClosing(item, matched, summary?.city, rate, assumptions);
+      })
+    );
   }, [liveDb, neighborhoods, summary, assumptions]);
 
   const horizonMonths = TIME_HORIZONS.find((h) => h.id === horizonId)?.months || 60;
