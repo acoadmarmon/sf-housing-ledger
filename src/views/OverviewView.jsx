@@ -4,11 +4,13 @@ import SFMap from '../components/SFMap';
 import TimeSeriesChart from '../components/TimeSeriesChart';
 import { METRICS, METRIC_LIST } from '../registry/metrics';
 import { fmtCurrency, fmtMonth, fmtPct, fmtNumber, calcMonthlyPITI, calcRateNormalizedPrice } from '../utils/mortgage';
+import { aggregateLiveListings, appendLivePoint, sampleEvenly } from '../utils/liveAggregator';
 
 export default function OverviewView({
   summary,
   neighborhoods,
   geo,
+  liveDb,
   modeledLiveListings = [],
   onInspectListing,
   propertyType,
@@ -25,7 +27,6 @@ export default function OverviewView({
   const latestRate = summary?.mortgageRates?.latest30 || 7.21;
   const mapMetric = METRICS[mapMetricId] || METRICS.medianSalePrice;
 
-  // Citywide latest for selected property type (fallback to All Residential)
   const cityTypeBlock = summary?.city?.byType?.[propertyType] || summary?.city?.byType?.['All Residential'];
   const cityLatest = cityTypeBlock?.latest || {};
   const citySfrLatest = summary?.city?.byType?.['Single Family Residential']?.latest || {};
@@ -36,7 +37,6 @@ export default function OverviewView({
     [latestRate, propertyType, assumptions]
   );
 
-  // Build map lookup & enriched table rows
   const { valuesBySlug, tableRows } = useMemo(() => {
     const vals = {};
     const rows = [];
@@ -98,26 +98,37 @@ export default function OverviewView({
     );
   };
 
-  // Citywide trend chart (filtered by horizon)
-  const cityTrendSeries = useMemo(() => {
+  const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
+  const cityLiveAgg = useMemo(
+    () => aggregateLiveListings(modeledLiveListings, { propertyType, slug: 'SF_CITY', liveDate }),
+    [modeledLiveListings, propertyType, liveDate]
+  );
+
+  const { cityTrendSeries, cityCrossoverDate } = useMemo(() => {
     const raw = cityTypeBlock?.series || [];
     const sliced = horizonMonths >= 900 ? raw : raw.slice(-horizonMonths);
-    return [
-      {
-        id: 'city-sale',
-        label: `SF Median Closing (${propertyType})`,
-        color: '#c84b31',
-        data: sliced.map((d) => ({ date: d.date, value: d.medianSalePrice })),
-      },
-      {
-        id: 'city-list',
-        label: 'SF Median New Listing',
-        color: '#1b6b73',
-        dashed: true,
-        data: sliced.map((d) => ({ date: d.date, value: d.medianListPrice })),
-      },
-    ];
-  }, [cityTypeBlock, horizonMonths, propertyType]);
+    const cDate = sliced.length ? sliced[sliced.length - 1].date : summary?.meta?.latestRedfinPeriod;
+    const histClose = sliced.map((d) => ({ date: d.date, value: d.medianSalePrice }));
+    const histList = sliced.map((d) => ({ date: d.date, value: d.medianListPrice }));
+    return {
+      cityCrossoverDate: cDate,
+      cityTrendSeries: [
+        {
+          id: 'city-sale',
+          label: 'Closing (Live = Modeled)',
+          color: '#c84b31',
+          data: cityLiveAgg ? appendLivePoint(histClose, cityLiveAgg.date, cityLiveAgg.medianSalePrice) : histClose,
+        },
+        {
+          id: 'city-list',
+          label: 'Listing (Live = Active Ask)',
+          color: '#1b6b73',
+          dashed: true,
+          data: cityLiveAgg ? appendLivePoint(histList, cityLiveAgg.date, cityLiveAgg.medianListPrice) : histList,
+        },
+      ],
+    };
+  }, [cityTypeBlock, horizonMonths, cityLiveAgg, summary]);
 
   // Selected neighborhood quick card
   const selectedRow = useMemo(
@@ -295,10 +306,17 @@ export default function OverviewView({
             <TimeSeriesChart
               series={cityTrendSeries}
               spreadBetween={[0, 1]}
-              scatterPoints={modeledLiveListings
-                .filter((l) => propertyType === 'All Residential' || l.propertyType === propertyType)
-                .slice(0, 90)
-                .map((l) => ({
+              crossoverDate={cityCrossoverDate}
+              referenceLines={
+                cityLatest.medianSalePrice
+                  ? [{ value: cityLatest.medianSalePrice, label: `Last Close: ${fmtCurrency(cityLatest.medianSalePrice, true)}`, align: 'left', color: '#c84b31', dotted: true }]
+                  : []
+              }
+              scatterPoints={sampleEvenly(
+                modeledLiveListings.filter((l) => propertyType === 'All Residential' || l.propertyType === propertyType),
+                75,
+                selectedSlug
+              ).map((l) => ({
                   id: l.id,
                   value: l.likelyClosingPrice,
                   color: l.matchedSlug === selectedSlug ? '#c84b31' : '#1b6b73',
@@ -310,7 +328,7 @@ export default function OverviewView({
                   listing: l,
                 }))}
               onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
-              height={230}
+              height={240}
               yFormat={(v) => fmtCurrency(v, true)}
             />
           </div>

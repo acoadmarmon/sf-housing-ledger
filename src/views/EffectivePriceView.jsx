@@ -7,12 +7,14 @@ import {
   fmtPct,
 } from '../utils/mortgage';
 import { loadNeighborhoodDetail } from '../services/dataClient';
+import { aggregateLiveListings, appendLivePoint, sampleEvenly } from '../utils/liveAggregator';
 
 const SENSITIVITY_RATES = [4.0, 5.0, 5.5, 6.0, 6.5, 7.0, 7.21, 7.5, 8.0];
 
 export default function EffectivePriceView({
   summary,
   neighborhoods,
+  liveDb,
   modeledLiveListings = [],
   onInspectListing,
   propertyType,
@@ -43,7 +45,7 @@ export default function EffectivePriceView({
     };
   }, [focusSlug]);
 
-  const latestRate = summary?.mortgageRates?.latest30 || 7.21;
+  const latestRate = liveDb?.dbStats?.rate30 || summary?.mortgageRates?.latest30 || 7.21;
   const rateByMonth = summary?.mortgageRates?.monthly30 || {};
 
   const activeBlock = useMemo(() => {
@@ -83,70 +85,87 @@ export default function EffectivePriceView({
   }, [activeBlock, horizonMonths, rateByMonth, latestRate, propertyType, assumptions]);
 
   const latestPoint = enrichedSeries[enrichedSeries.length - 1] || {};
+  const crossoverDate = latestPoint.date || summary?.meta?.latestRedfinPeriod;
+  const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
+
+  const liveAgg = useMemo(
+    () =>
+      aggregateLiveListings(modeledLiveListings, {
+        propertyType,
+        slug: focusSlug,
+        liveDate,
+        mortgageRate: latestRate,
+      }),
+    [modeledLiveListings, propertyType, focusSlug, liveDate, latestRate]
+  );
+
   const latestPrice = latestPoint.medianSalePrice || 0;
   const latestPiti = latestPrice ? calcMonthlyPITI(latestPrice, latestRate, propertyType, assumptions) : null;
   const latestRateNorm = latestPrice ? calcRateNormalizedPrice(latestPrice, latestRate, assumptions) : null;
 
-  // Compare to 2021 low-rate era (~3.0%)
   const era2021 = enrichedSeries.find((d) => d.date.startsWith('2021-06')) || enrichedSeries.find((d) => d.date.startsWith('2021-'));
   const monthlyJumpVs2021 =
     latestPoint.pitiTotal && era2021?.pitiTotal
       ? ((latestPoint.pitiTotal / era2021.pitiTotal - 1) * 100)
       : null;
 
-  const nominalVsEffectiveSeries = useMemo(
-    () => [
+  const nominalVsEffectiveSeries = useMemo(() => {
+    const hNorm = enrichedSeries.map((d) => ({ date: d.date, value: d.rateNorm }));
+    const hNom = enrichedSeries.map((d) => ({ date: d.date, value: d.medianSalePrice }));
+    const hRate = enrichedSeries.map((d) => ({ date: d.date, value: d.rate }));
+    return [
       {
         id: 'rate-norm',
-        label: `Rate-Normalized Effective Price (at ${assumptions.baselineRatePct}% baseline)`,
+        label: `Rate-Normalized (@${assumptions.baselineRatePct}%)`,
         color: '#c84b31',
-        data: enrichedSeries.map((d) => ({ date: d.date, value: d.rateNorm })),
+        data: liveAgg ? appendLivePoint(hNorm, liveAgg.date, liveAgg.rateNorm) : hNorm,
       },
       {
         id: 'nominal',
-        label: 'Nominal Median Closing Price',
+        label: 'Nominal Closing (Live = Modeled)',
         color: '#1b6b73',
         dashed: true,
-        data: enrichedSeries.map((d) => ({ date: d.date, value: d.medianSalePrice })),
+        data: liveAgg ? appendLivePoint(hNom, liveAgg.date, liveAgg.medianSalePrice) : hNom,
       },
       {
         id: 'fred-rate',
-        label: 'FRED 30Y Fixed Rate (%)',
+        label: 'FRED 30Y Fixed (%)',
         color: '#b27016',
         axis: 'right',
         strokeWidth: 1.6,
-        data: enrichedSeries.map((d) => ({ date: d.date, value: d.rate })),
+        data: liveAgg ? appendLivePoint(hRate, liveAgg.date, latestRate) : hRate,
       },
-    ],
-    [enrichedSeries, assumptions.baselineRatePct]
-  );
+    ];
+  }, [enrichedSeries, assumptions.baselineRatePct, liveAgg, latestRate]);
 
-  const monthlySeries = useMemo(
-    () => [
+  const monthlySeries = useMemo(() => {
+    const hTot = enrichedSeries.map((d) => ({ date: d.date, value: d.pitiTotal }));
+    const hPi = enrichedSeries.map((d) => ({ date: d.date, value: d.pitiPi }));
+    const hRate = enrichedSeries.map((d) => ({ date: d.date, value: d.rate }));
+    return [
       {
         id: 'piti-total',
-        label: 'All-In Monthly Payment (PITI + HOA)',
+        label: 'All-In Monthly (PITI + HOA)',
         color: '#c84b31',
-        data: enrichedSeries.map((d) => ({ date: d.date, value: d.pitiTotal })),
+        data: liveAgg ? appendLivePoint(hTot, liveAgg.date, liveAgg.pitiTotal) : hTot,
       },
       {
         id: 'piti-pi',
-        label: 'Mortgage Principal & Interest Only',
+        label: 'P&I Only',
         color: '#32547d',
         dashed: true,
-        data: enrichedSeries.map((d) => ({ date: d.date, value: d.pitiPi })),
+        data: liveAgg ? appendLivePoint(hPi, liveAgg.date, liveAgg.pitiPi) : hPi,
       },
       {
         id: 'rate-r',
-        label: '30Y Mortgage Rate (%)',
+        label: 'FRED 30Y Rate (%)',
         color: '#b27016',
         axis: 'right',
         strokeWidth: 1.5,
-        data: enrichedSeries.map((d) => ({ date: d.date, value: d.rate })),
+        data: liveAgg ? appendLivePoint(hRate, liveAgg.date, latestRate) : hRate,
       },
-    ],
-    [enrichedSeries]
-  );
+    ];
+  }, [enrichedSeries, liveAgg, latestRate]);
 
   // Rate sensitivity matrix for current median home
   const sensitivityRows = useMemo(() => {
@@ -330,14 +349,16 @@ export default function EffectivePriceView({
           <TimeSeriesChart
             series={nominalVsEffectiveSeries}
             spreadBetween={[0, 1]}
-            scatterPoints={modeledLiveListings
-              .filter((l) => {
-                if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
-                if (focusSlug !== 'SF_CITY' && l.matchedSlug !== focusSlug) return false;
-                return l.rateNormalizedClose != null;
-              })
-              .slice(0, 90)
-              .map((l) => ({
+            crossoverDate={crossoverDate}
+            referenceLines={
+              latestPrice
+                ? [{ value: latestPrice, label: `Last Hist. Close: ${fmtCurrency(latestPrice, true)}`, align: 'left', color: '#1b6b73', dotted: true }]
+                : []
+            }
+            scatterPoints={sampleEvenly(
+              (liveAgg?.listings || []).filter((l) => l.rateNormalizedClose != null),
+              80
+            ).map((l) => ({
                 id: l.id,
                 value: l.rateNormalizedClose,
                 color: '#c84b31',
@@ -366,14 +387,16 @@ export default function EffectivePriceView({
           </div>
           <TimeSeriesChart
             series={monthlySeries}
-            scatterPoints={modeledLiveListings
-              .filter((l) => {
-                if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
-                if (focusSlug !== 'SF_CITY' && l.matchedSlug !== focusSlug) return false;
-                return l.monthlyAtClose?.total != null;
-              })
-              .slice(0, 90)
-              .map((l) => ({
+            crossoverDate={crossoverDate}
+            referenceLines={
+              latestPiti?.total
+                ? [{ value: latestPiti.total, label: `Last Hist. PITI: ${fmtCurrency(latestPiti.total)}/m`, align: 'left', color: '#c84b31', dotted: true }]
+                : []
+            }
+            scatterPoints={sampleEvenly(
+              (liveAgg?.listings || []).filter((l) => l.monthlyAtClose?.total != null),
+              80
+            ).map((l) => ({
                 id: l.id,
                 value: l.monthlyAtClose.total,
                 color: '#c84b31',

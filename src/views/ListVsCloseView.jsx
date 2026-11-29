@@ -3,10 +3,12 @@ import TimeSeriesChart from '../components/TimeSeriesChart';
 import ScatterChart from '../components/ScatterChart';
 import { fmtCurrency, fmtPct, fmtNumber } from '../utils/mortgage';
 import { loadNeighborhoodDetail } from '../services/dataClient';
+import { aggregateLiveListings, appendLivePoint, sampleEvenly } from '../utils/liveAggregator';
 
 export default function ListVsCloseView({
   summary,
   neighborhoods,
+  liveDb,
   modeledLiveListings = [],
   onInspectListing,
   propertyType,
@@ -16,6 +18,7 @@ export default function ListVsCloseView({
 }) {
   const [focusSlug, setFocusSlug] = useState(selectedSlug || 'SF_CITY');
   const [nhoodDetail, setNhoodDetail] = useState(null);
+  const [dotMode, setDotMode] = useState('both'); // 'both' | 'close' | 'ask'
 
   useEffect(() => {
     if (selectedSlug) setFocusSlug(selectedSlug);
@@ -54,49 +57,91 @@ export default function ListVsCloseView({
   }, [activeBlock, horizonMonths]);
 
   const latest = activeBlock.block?.latest || {};
+  const crossoverDate = sliced.length ? sliced[sliced.length - 1].date : summary?.meta?.latestRedfinPeriod;
+  const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
+
+  const liveAgg = useMemo(
+    () =>
+      aggregateLiveListings(modeledLiveListings, {
+        propertyType,
+        slug: focusSlug,
+        liveDate,
+      }),
+    [modeledLiveListings, propertyType, focusSlug, liveDate]
+  );
+
   const spreadDollars =
     latest.medianSalePrice && latest.medianListPrice
       ? latest.medianSalePrice - latest.medianListPrice
       : null;
 
-  const priceSeries = useMemo(
-    () => [
+  // Extend both Closing (modeled likely close) and Listing (actual live ask) across the Historical | Live crossover
+  const priceSeries = useMemo(() => {
+    const histClose = sliced.map((d) => ({ date: d.date, value: d.medianSalePrice }));
+    const histList = sliced.map((d) => ({ date: d.date, value: d.medianListPrice }));
+    return [
       {
         id: 'closing',
-        label: 'Median Closing Sale Price',
+        label: 'Closing Price (Live = Modeled)',
         color: '#c84b31',
-        data: sliced.map((d) => ({ date: d.date, value: d.medianSalePrice })),
+        data: liveAgg ? appendLivePoint(histClose, liveAgg.date, liveAgg.medianSalePrice) : histClose,
       },
       {
         id: 'listing',
-        label: 'Median New Listing Price',
+        label: 'Listing Price (Live = Active Ask)',
         color: '#1b6b73',
         dashed: true,
-        data: sliced.map((d) => ({ date: d.date, value: d.medianListPrice })),
+        data: liveAgg ? appendLivePoint(histList, liveAgg.date, liveAgg.medianListPrice) : histList,
       },
-    ],
-    [sliced]
-  );
+    ];
+  }, [sliced, liveAgg]);
+
+  const priceRefLines = useMemo(() => {
+    if (!latest.medianSalePrice) return [];
+    return [
+      {
+        value: latest.medianSalePrice,
+        label: `Last Hist. Close: ${fmtCurrency(latest.medianSalePrice, true)}`,
+        align: 'left',
+        color: '#c84b31',
+        dotted: true,
+      },
+    ];
+  }, [latest.medianSalePrice]);
 
   const livePriceScatter = useMemo(() => {
-    return modeledLiveListings
-      .filter((l) => {
-        if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
-        if (focusSlug !== 'SF_CITY' && l.matchedSlug !== focusSlug) return false;
-        return true;
-      })
-      .slice(0, 100)
-      .map((l) => ({
-        id: l.id,
-        value: l.likelyClosingPrice,
-        color: '#c84b31',
-        dom: l.dom,
-        label: l.address,
-        sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
-        detail: `Ask ${fmtCurrency(l.listPrice, true)} → Likely Close ${fmtCurrency(l.likelyClosingPrice, true)} (${fmtPct(l.saleToListRatioPct, false, 1)})`,
-        listing: l,
-      }));
-  }, [modeledLiveListings, propertyType, focusSlug]);
+    const matched = sampleEvenly(liveAgg?.listings || [], 70);
+    const out = [];
+    for (const l of matched) {
+      if (dotMode === 'ask' || dotMode === 'both') {
+        out.push({
+          id: `${l.id}-ask`,
+          value: l.listPrice,
+          color: '#1b6b73',
+          hollow: true,
+          dom: l.dom,
+          label: `${l.address} (Live Ask)`,
+          sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
+          detail: `Ask ${fmtCurrency(l.listPrice, true)} → Likely Close ${fmtCurrency(l.likelyClosingPrice, true)} (${fmtPct(l.saleToListRatioPct, false, 1)})`,
+          listing: l,
+        });
+      }
+      if (dotMode === 'close' || dotMode === 'both') {
+        out.push({
+          id: `${l.id}-close`,
+          value: l.likelyClosingPrice,
+          color: '#c84b31',
+          hollow: false,
+          dom: l.dom,
+          label: `${l.address} (Likely Close)`,
+          sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
+          detail: `Ask ${fmtCurrency(l.listPrice, true)} → Likely Close ${fmtCurrency(l.likelyClosingPrice, true)} (${fmtPct(l.saleToListRatioPct, false, 1)})`,
+          listing: l,
+        });
+      }
+    }
+    return out;
+  }, [liveAgg, dotMode]);
 
   const ratioSeries = useMemo(
     () => [
@@ -152,7 +197,10 @@ export default function ListVsCloseView({
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
             <h2 className="card-title">Listing vs. Closing Price</h2>
-            <p className="card-subtitle">{activeBlock.label} · {propertyType}</p>
+            <p className="card-subtitle">
+              {activeBlock.label} · {propertyType}
+              {liveAgg ? ` · ${liveAgg.count} live listings` : ''}
+            </p>
           </div>
           <select
             id="lvc-neighborhood-select"
@@ -174,53 +222,63 @@ export default function ListVsCloseView({
 
         <div className="kpi-grid" style={{ marginBottom: 0 }}>
           <div className="kpi-card">
-            <div className="kpi-label">Median New List Price</div>
-            <div className="kpi-value">{fmtCurrency(latest.medianListPrice)}</div>
-            <div className="kpi-footer"><span>{activeBlock.label}</span></div>
+            <div className="kpi-label">Live Median Ask</div>
+            <div className="kpi-value">{fmtCurrency(liveAgg?.medianListPrice || latest.medianListPrice)}</div>
+            <div className="kpi-footer">
+              <span>Hist. List: {fmtCurrency(latest.medianListPrice, true)}</span>
+              {liveAgg && <span className="mono">{liveAgg.count} live</span>}
+            </div>
           </div>
           <div className="kpi-card">
-            <div className="kpi-label">Median Closing Price</div>
+            <div className="kpi-label">Last Hist. Closing</div>
             <div className="kpi-value">{fmtCurrency(latest.medianSalePrice)}</div>
             <div className="kpi-footer">
-              <span>Spread vs List:</span>
-              <strong className={spreadDollars >= 0 ? 'delta-up mono' : 'delta-down mono'}>
-                {spreadDollars != null ? `${spreadDollars >= 0 ? '+' : ''}${fmtCurrency(spreadDollars, true)}` : '—'}
-              </strong>
+              <span>Live Modeled Close:</span>
+              <strong className="mono">{fmtCurrency(liveAgg?.medianSalePrice, true)}</strong>
             </div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">Avg Sale-to-List Ratio</div>
             <div className="kpi-value">{fmtPct(latest.saleToList, false, 1)}</div>
             <div className="kpi-footer">
-              <span>$1.5M ask →</span>
-              <strong className="mono">{latest.saleToList ? fmtCurrency(1500000 * (latest.saleToList / 100), true) : '—'}</strong>
+              <span>Hist. Spread:</span>
+              <strong className={spreadDollars >= 0 ? 'delta-up mono' : 'delta-down mono'}>
+                {spreadDollars != null ? `${spreadDollars >= 0 ? '+' : ''}${fmtCurrency(spreadDollars, true)}` : '—'}
+              </strong>
             </div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">Sold Above Original Ask</div>
             <div className="kpi-value">{fmtPct(latest.pctAboveList, false, 1)}</div>
             <div className="kpi-footer">
-              <span>Median DOM:</span>
-              <strong className="mono">{latest.medianDom ?? '—'} days</strong>
+              <span>Hist DOM {latest.medianDom ?? '—'}d</span>
+              {liveAgg?.medianDom != null && <strong className="mono">Live {Math.round(liveAgg.medianDom)}d</strong>}
             </div>
           </div>
         </div>
       </section>
 
-      {/* Dual Historical Charts */}
+      {/* Dual Historical + Live Charts */}
       <section className="grid-2">
         <div className="card">
           <div className="card-header">
             <div>
-              <h3 className="card-title">Closing vs. New Listing — {activeBlock.label}</h3>
+              <h3 className="card-title">Closing vs. Listing — {activeBlock.label}</h3>
+            </div>
+            <div className="segmented" role="group" aria-label="Live dots filter">
+              <button type="button" className={dotMode === 'both' ? 'active' : ''} onClick={() => setDotMode('both')}>Both</button>
+              <button type="button" className={dotMode === 'ask' ? 'active' : ''} onClick={() => setDotMode('ask')}>Live Ask</button>
+              <button type="button" className={dotMode === 'close' ? 'active' : ''} onClick={() => setDotMode('close')}>Likely Close</button>
             </div>
           </div>
           <TimeSeriesChart
             series={priceSeries}
             spreadBetween={[0, 1]}
+            crossoverDate={crossoverDate}
+            referenceLines={priceRefLines}
             scatterPoints={livePriceScatter}
             onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
-            height={290}
+            height={295}
             yFormat={(v) => fmtCurrency(v, true)}
           />
         </div>

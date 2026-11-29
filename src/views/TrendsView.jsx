@@ -4,6 +4,7 @@ import TimeSeriesChart from '../components/TimeSeriesChart';
 import { METRICS, SERIES_COLORS } from '../registry/metrics';
 import { fmtCurrency, fmtPct, fmtNumber } from '../utils/mortgage';
 import { loadNeighborhoodBatch } from '../services/dataClient';
+import { aggregateLiveListings, appendLivePoint } from '../utils/liveAggregator';
 
 const TREND_METRICS = [
   'medianSalePrice',
@@ -18,6 +19,7 @@ const TREND_METRICS = [
 export default function TrendsView({
   summary,
   neighborhoods,
+  liveDb,
   modeledLiveListings = [],
   onInspectListing,
   propertyType,
@@ -76,19 +78,43 @@ export default function TrendsView({
     };
   }, [selectedSlugs, detailsMap]);
 
-  const latestRate = summary?.mortgageRates?.latest30 || 7.21;
+  const latestRate = liveDb?.dbStats?.rate30 || summary?.mortgageRates?.latest30 || 7.21;
+  const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
   const metric = METRICS[metricId] || METRICS.medianSalePrice;
   const ctx = useMemo(() => ({ latestRate, propertyType, assumptions }), [latestRate, propertyType, assumptions]);
 
   const sliceHorizon = (arr) => (horizonMonths >= 900 ? arr : arr.slice(-horizonMonths));
 
-  const toChartSeries = (rawSeries, mObj, normalize100 = false) => {
+  const toChartSeries = (rawSeries, mObj, normalize100 = false, liveValue = null) => {
     const sliced = sliceHorizon(rawSeries || []);
-    const pts = sliced.map((d) => ({ date: d.date, value: mObj.accessor(d, ctx) })).filter((p) => p.value != null);
+    let pts = sliced.map((d) => ({ date: d.date, value: mObj.accessor(d, ctx) })).filter((p) => p.value != null);
+    if (liveValue != null && pts.length) {
+      pts = appendLivePoint(pts, liveDate, liveValue);
+    }
     if (!normalize100 || !pts.length) return pts;
     const base = pts[0].value;
     if (!base) return pts;
-    return pts.map((p) => ({ date: p.date, value: (p.value / base) * 100 }));
+    return pts.map((p) => ({ ...p, value: (p.value / base) * 100 }));
+  };
+
+  // Precompute live DB aggregate per selected neighborhood + citywide
+  const liveAggBySlug = useMemo(() => {
+    const out = {};
+    if (!modeledLiveListings.length) return out;
+    out.SF_CITY = aggregateLiveListings(modeledLiveListings, { propertyType, slug: 'SF_CITY', liveDate });
+    for (const slug of selectedSlugs) {
+      out[slug] = aggregateLiveListings(modeledLiveListings, { propertyType, slug, liveDate });
+    }
+    return out;
+  }, [modeledLiveListings, propertyType, selectedSlugs, liveDate]);
+
+  const pickLiveMetricValue = (agg, isCity = false) => {
+    if (!agg) return null;
+    if (metricId === 'medianSalePrice') return liveDotMode === 'ask' ? agg.medianListPrice : agg.medianSalePrice;
+    if (metricId === 'salePpsf') return liveDotMode === 'ask' ? agg.listPpsf : agg.salePpsf;
+    if (metricId === 'medianDom') return agg.medianDom;
+    if (metricId === 'activeListings' && !isCity) return agg.activeListings;
+    return null;
   };
 
   // Build clickable live listing scatter points matching the selected neighborhoods & property type
@@ -116,6 +142,7 @@ export default function TrendsView({
           id: l.id,
           value: val,
           color,
+          hollow: liveDotMode === 'ask',
           dom: l.dom,
           label: l.address,
           sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
@@ -144,45 +171,65 @@ export default function TrendsView({
     [matchingLive, indexed, liveDotMode]
   );
 
-  // Primary chart series
-  const primarySeries = useMemo(() => {
+  // Primary chart series + Historical -> Live crossover date
+  const { primarySeries, primaryCrossoverDate } = useMemo(() => {
     const out = [];
+    let maxHistDate = '';
+    const recordHistDate = (raw) => {
+      const sl = sliceHorizon(raw || []);
+      if (sl.length && sl[sl.length - 1].date > maxHistDate) {
+        maxHistDate = sl[sl.length - 1].date;
+      }
+    };
+
     if (includeCity) {
       const cityRaw = summary?.city?.byType?.[propertyType]?.series || summary?.city?.byType?.['All Residential']?.series || [];
+      recordHistDate(cityRaw);
       out.push({
         id: 'sf-city',
         label: 'SF Citywide',
         color: '#141a21',
         dashed: true,
-        data: toChartSeries(cityRaw, metric, indexed),
+        data: toChartSeries(cityRaw, metric, indexed, pickLiveMetricValue(liveAggBySlug.SF_CITY, true)),
       });
     }
     selectedSlugs.forEach((slug, i) => {
       const nh = detailsMap[slug];
       if (!nh) return;
       const raw = nh.byType?.[propertyType]?.series || [];
+      recordHistDate(raw);
       out.push({
         id: slug,
         label: nh.name,
         color: SERIES_COLORS[i % SERIES_COLORS.length],
-        data: toChartSeries(raw, metric, indexed),
+        data: toChartSeries(raw, metric, indexed, pickLiveMetricValue(liveAggBySlug[slug], false)),
       });
     });
-    return out;
-  }, [includeCity, summary, propertyType, selectedSlugs, detailsMap, metric, indexed, horizonMonths, ctx]);
+    return {
+      primarySeries: out,
+      primaryCrossoverDate: maxHistDate || summary?.meta?.latestRedfinPeriod || null,
+    };
+  }, [includeCity, summary, propertyType, selectedSlugs, detailsMap, metric, metricId, indexed, horizonMonths, ctx, liveAggBySlug, liveDotMode, liveDate]);
 
-  // Secondary panel: Zillow ZHVI long-horizon
+  // Secondary panel: Zillow ZHVI long-horizon bridged into live DB
   const zhviKey = propertyType === 'Single Family Residential' ? 'sfr' : propertyType === 'Condo/Co-op' ? 'condo' : 'all';
-  const zhviSeries = useMemo(() => {
+  const { zhviSeries, zhviCrossoverDate } = useMemo(() => {
     const out = [];
+    let maxZhviDate = '';
     selectedSlugs.forEach((slug, i) => {
       const nh = detailsMap[slug];
       const arr = nh?.zhviSeries?.[zhviKey] || nh?.zhviSeries?.all || [];
       if (!arr.length) return;
       const sliced = sliceHorizon(arr);
-      const pts = indexed && sliced.length && sliced[0].value
-        ? sliced.map((d) => ({ date: d.date, value: (d.value / sliced[0].value) * 100 }))
-        : sliced;
+      if (sliced.length && sliced[sliced.length - 1].date > maxZhviDate) {
+        maxZhviDate = sliced[sliced.length - 1].date;
+      }
+      const agg = liveAggBySlug[slug];
+      const liveVal = agg ? (liveDotMode === 'ask' ? agg.medianListPrice : agg.medianSalePrice) : null;
+      const withLive = liveVal != null ? appendLivePoint(sliced, liveDate, liveVal) : sliced;
+      const pts = indexed && withLive.length && withLive[0].value
+        ? withLive.map((d) => ({ ...d, value: (d.value / withLive[0].value) * 100 }))
+        : withLive;
       out.push({
         id: `zhvi-${slug}`,
         label: `${nh.name} (ZHVI)`,
@@ -190,8 +237,8 @@ export default function TrendsView({
         data: pts,
       });
     });
-    return out;
-  }, [selectedSlugs, detailsMap, zhviKey, horizonMonths, indexed]);
+    return { zhviSeries: out, zhviCrossoverDate: maxZhviDate || null };
+  }, [selectedSlugs, detailsMap, zhviKey, horizonMonths, indexed, liveAggBySlug, liveDotMode, liveDate]);
 
   const volumeSeries = useMemo(() => {
     return selectedSlugs.map((slug, i) => {
@@ -324,6 +371,7 @@ export default function TrendsView({
 
         <TimeSeriesChart
           series={primarySeries}
+          crossoverDate={primaryCrossoverDate}
           scatterPoints={primaryScatter}
           onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
           height={340}
@@ -370,6 +418,7 @@ export default function TrendsView({
         </div>
         <TimeSeriesChart
           series={zhviSeries}
+          crossoverDate={zhviCrossoverDate}
           scatterPoints={zhviScatter}
           onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
           height={270}

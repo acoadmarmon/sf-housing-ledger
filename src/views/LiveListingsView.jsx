@@ -20,6 +20,7 @@ import {
   parseRedfinCsv,
 } from '../utils/closingModel';
 import { loadNeighborhoodDetail } from '../services/dataClient';
+import { aggregateLiveListings, appendLivePoint } from '../utils/liveAggregator';
 
 const STORAGE_CUSTOM_KEY = 'sf_housing_custom_listings_v1';
 
@@ -220,38 +221,60 @@ export default function LiveListingsView({
       summary?.city?.byType?.[pt]?.series ||
       [];
     const sliced = rawSeries.slice(-60);
+    const crossoverDate = sliced.length ? sliced[sliced.length - 1].date : summary?.meta?.latestRedfinPeriod;
+    const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
+    const nhoodLiveAgg =
+      aggregateLiveListings(modeledListings, { propertyType: pt, slug: selectedListing.matchedSlug, liveDate }) ||
+      aggregateLiveListings(modeledListings, { propertyType: 'All Residential', slug: selectedListing.matchedSlug, liveDate });
+
+    const histClose = sliced.map((d) => ({ date: d.date, value: d.medianSalePrice }));
+    const histList = sliced.map((d) => ({ date: d.date, value: d.medianListPrice }));
+    const lastHistClose = [...sliced].reverse().find((d) => d.medianSalePrice != null)?.medianSalePrice ?? null;
+
+    const referenceLines = [
+      {
+        value: selectedListing.likelyClosingPrice,
+        label: `Likely Close: ${fmtCurrency(selectedListing.likelyClosingPrice, true)}`,
+        align: 'right',
+        color: '#c84b31',
+        dashed: false,
+      },
+      {
+        value: selectedListing.listPrice,
+        label: `Ask: ${fmtCurrency(selectedListing.listPrice, true)}`,
+        align: 'left',
+        color: '#32547d',
+        dashed: true,
+      },
+    ];
+    if (lastHistClose != null) {
+      referenceLines.push({
+        value: lastHistClose,
+        label: `Last Hist. Close: ${fmtCurrency(lastHistClose, true)}`,
+        align: 'center',
+        color: '#1b6b73',
+        dotted: true,
+      });
+    }
+
     return {
+      crossoverDate,
       series: [
         {
           id: 'nhood-close',
-          label: `${selectedListing.matchedNeighborhoodName} Median Closing (${pt.replace(' Residential', '')})`,
+          label: `${selectedListing.matchedNeighborhoodName} Closing (Live = Modeled)`,
           color: '#1b6b73',
-          data: sliced.map((d) => ({ date: d.date, value: d.medianSalePrice })),
+          data: nhoodLiveAgg ? appendLivePoint(histClose, nhoodLiveAgg.date, nhoodLiveAgg.medianSalePrice) : histClose,
         },
         {
           id: 'nhood-list',
-          label: 'Neighborhood Median List Price',
+          label: 'Neighborhood List (Live = Active Ask)',
           color: '#76808e',
           dashed: true,
-          data: sliced.map((d) => ({ date: d.date, value: d.medianListPrice })),
+          data: nhoodLiveAgg ? appendLivePoint(histList, nhoodLiveAgg.date, nhoodLiveAgg.medianListPrice) : histList,
         },
       ],
-      referenceLines: [
-        {
-          value: selectedListing.likelyClosingPrice,
-          label: `Likely Close: ${fmtCurrency(selectedListing.likelyClosingPrice, true)}`,
-          align: 'right',
-          color: '#c84b31',
-          dashed: false,
-        },
-        {
-          value: selectedListing.listPrice,
-          label: `Ask: ${fmtCurrency(selectedListing.listPrice, true)}`,
-          align: 'left',
-          color: '#32547d',
-          dashed: true,
-        },
-      ],
+      referenceLines,
       markers: [
         {
           value: selectedListing.likelyClosingPrice,
@@ -260,7 +283,7 @@ export default function LiveListingsView({
         },
       ],
     };
-  }, [selectedListing, selectedNhoodHistory, summary]);
+  }, [selectedListing, selectedNhoodHistory, summary, liveDb, modeledListings]);
 
   const dbStats = liveDb?.dbStats;
 
@@ -595,6 +618,7 @@ export default function LiveListingsView({
             {listingHistoryChart && (
               <TimeSeriesChart
                 series={listingHistoryChart.series}
+                crossoverDate={listingHistoryChart.crossoverDate}
                 referenceLines={listingHistoryChart.referenceLines}
                 scatterPoints={modeledListings
                   .filter(
