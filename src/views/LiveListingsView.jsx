@@ -27,6 +27,32 @@ import { aggregateLiveListings, appendLivePoint } from '../utils/liveAggregator'
 
 const STORAGE_CUSTOM_KEY = 'sf_housing_custom_listings_v1';
 
+const PRICE_PRESETS = [
+  { id: 'any', label: 'Any', min: '', max: '' },
+  { id: 'u1m', label: '< $1M', min: '', max: '1000000' },
+  { id: '1-1.5m', label: '$1M–$1.5M', min: '1000000', max: '1500000' },
+  { id: '1.5-2m', label: '$1.5M–$2M', min: '1500000', max: '2000000' },
+  { id: '2-3m', label: '$2M–$3M', min: '2000000', max: '3000000' },
+  { id: '3m+', label: '$3M+', min: '3000000', max: '' },
+];
+
+function parsePriceInput(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim().toLowerCase().replace(/[$,\s]/g, '');
+  if (!s) return null;
+  let mult = 1;
+  let numStr = s;
+  if (s.endsWith('m')) {
+    mult = 1_000_000;
+    numStr = s.slice(0, -1);
+  } else if (s.endsWith('k')) {
+    mult = 1_000;
+    numStr = s.slice(0, -1);
+  }
+  const n = Number(numStr);
+  return Number.isFinite(n) && n >= 0 ? n * mult : null;
+}
+
 export default function LiveListingsView({
   summary,
   neighborhoods,
@@ -38,6 +64,9 @@ export default function LiveListingsView({
   const [sourceMode, setSourceMode] = useState('db-active'); // 'db-active' | 'db-drops' | 'db-off' | 'csv'
   const [nhoodFilter, setNhoodFilter] = useState('ALL');
   const [searchText, setSearchText] = useState('');
+  const [priceMetric, setPriceMetric] = useState('close'); // 'close' | 'list'
+  const [minPrice, setMinPrice] = useState('');
+  const [maxPrice, setMaxPrice] = useState('');
   const [sortBy, setSortBy] = useState({ key: 'dom', dir: 'asc' });
 
   const [csvListings, setCsvListings] = useState([]);
@@ -58,6 +87,8 @@ export default function LiveListingsView({
       setSourceMode('db-active');
       setNhoodFilter('ALL');
       setSearchText('');
+      setMinPrice('');
+      setMaxPrice('');
       setSelectedListingId(focusedListingId);
     }
   }, [focusedListingId]);
@@ -138,11 +169,17 @@ export default function LiveListingsView({
     return top;
   }, [availableNhoods, searchText, nhoodFilter]);
 
+  const parsedMinPrice = parsePriceInput(minPrice);
+  const parsedMaxPrice = parsePriceInput(maxPrice);
+
   const visibleListings = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     const list = modeledListings.filter((l) => {
       if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
       if (nhoodFilter !== 'ALL' && l.matchedNeighborhoodName !== nhoodFilter) return false;
+      const priceVal = priceMetric === 'list' ? l.listPrice : l.likelyClosingPrice;
+      if (parsedMinPrice != null && (priceVal == null || priceVal < parsedMinPrice)) return false;
+      if (parsedMaxPrice != null && (priceVal == null || priceVal > parsedMaxPrice)) return false;
       if (
         q &&
         !(l.address || '').toLowerCase().includes(q) &&
@@ -164,7 +201,7 @@ export default function LiveListingsView({
       if (bv == null) return -1;
       return sortBy.dir === 'asc' ? av - bv : bv - av;
     });
-  }, [modeledListings, propertyType, nhoodFilter, searchText, sortBy]);
+  }, [modeledListings, propertyType, nhoodFilter, searchText, priceMetric, parsedMinPrice, parsedMaxPrice, sortBy]);
 
   const visibleStats = useMemo(() => {
     const vals = visibleListings.map((l) => l.likelyClosingPrice).filter((v) => v != null && Number.isFinite(v));
@@ -508,13 +545,15 @@ export default function LiveListingsView({
                 {name} ({cnt})
               </button>
             ))}
-            {(nhoodFilter !== 'ALL' || searchText) && (
+            {(nhoodFilter !== 'ALL' || searchText || minPrice || maxPrice) && (
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => {
                   setNhoodFilter('ALL');
                   setSearchText('');
+                  setMinPrice('');
+                  setMaxPrice('');
                 }}
               >
                 <X size={12} /> Reset
@@ -522,6 +561,78 @@ export default function LiveListingsView({
             )}
           </div>
         )}
+
+        {/* Price Filter Row (Likely Close vs. List Price + Quick Presets + Min/Max) */}
+        <div
+          style={{
+            marginTop: 10,
+            paddingTop: 10,
+            borderTop: '1px solid var(--border-subtle)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <span className="filter-label" style={{ marginRight: 0 }}>Price</span>
+          <div className="segmented" role="group" aria-label="Price Filter Basis">
+            <button
+              type="button"
+              className={priceMetric === 'close' ? 'active' : ''}
+              onClick={() => setPriceMetric('close')}
+            >
+              Likely Close
+            </button>
+            <button
+              type="button"
+              className={priceMetric === 'list' ? 'active' : ''}
+              onClick={() => setPriceMetric('list')}
+            >
+              List Price
+            </button>
+          </div>
+
+          <div className="segmented" role="group" aria-label="Price Range Presets">
+            {PRICE_PRESETS.map((p) => {
+              const isActive = minPrice === p.min && maxPrice === p.max;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={isActive ? 'active' : ''}
+                  onClick={() => {
+                    setMinPrice(p.min);
+                    setMaxPrice(p.max);
+                  }}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 210px', minWidth: 0, maxWidth: 260 }}>
+            <input
+              id="live-min-price"
+              className="input mono"
+              style={{ width: '100%', minWidth: 0, padding: '5px 8px', fontSize: 12 }}
+              placeholder="Min (e.g. 1M)"
+              aria-label="Minimum price"
+              value={minPrice}
+              onChange={(e) => setMinPrice(e.target.value)}
+            />
+            <span style={{ color: 'var(--ink-muted)', fontSize: 12 }}>–</span>
+            <input
+              id="live-max-price"
+              className="input mono"
+              style={{ width: '100%', minWidth: 0, padding: '5px 8px', fontSize: 12 }}
+              placeholder="Max (e.g. 2.5M)"
+              aria-label="Maximum price"
+              value={maxPrice}
+              onChange={(e) => setMaxPrice(e.target.value)}
+            />
+          </div>
+        </div>
 
         {visibleStats && (
           <div
@@ -540,6 +651,9 @@ export default function LiveListingsView({
             <span>
               Filtered: <strong className="mono">{fmtNumber(visibleStats.count)}</strong>
               {nhoodFilter !== 'ALL' ? ` in ${nhoodFilter}` : ''}
+              {(parsedMinPrice != null || parsedMaxPrice != null)
+                ? ` (${priceMetric === 'list' ? 'List' : 'Likely Close'} ${parsedMinPrice != null ? fmtCurrency(parsedMinPrice, true) : '$0'}–${parsedMaxPrice != null ? fmtCurrency(parsedMaxPrice, true) : '∞'})`
+                : ''}
             </span>
             <span>
               Mean Likely Close: <strong className="mono">{fmtCurrency(visibleStats.meanClose, true)}</strong>
