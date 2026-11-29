@@ -197,7 +197,7 @@ export default function ListingModal({
               className="btn btn-primary"
               style={{ textDecoration: 'none' }}
             >
-              View Listing <ExternalLink size={13} />
+              {listing.url.includes('redfin.com') ? 'Open in Redfin' : 'Open in Zillow'} <ExternalLink size={13} />
             </a>
           ) : (
             <span />

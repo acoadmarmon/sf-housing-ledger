@@ -743,10 +743,10 @@ export default function LiveListingsView({
                   href={selectedListing.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn btn-sm"
+                  className="btn btn-primary btn-sm"
                   style={{ textDecoration: 'none' }}
                 >
-                  Search Listing <ExternalLink size={12} />
+                  {selectedListing.url.includes('redfin.com') ? 'Open in Redfin' : 'Open in Zillow'} <ExternalLink size={12} />
                 </a>
               )}
             </div>
@@ -967,20 +967,35 @@ export default function LiveListingsView({
                       {item.signal}
                     </span>
                   </td>
-                  <td>
-                    {item.id.startsWith('custom-') && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        title="Remove custom listing"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCustomListings((prev) => prev.filter((x) => x.id !== item.id));
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      {item.url && (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-sm"
+                          style={{ textDecoration: 'none', padding: '4px 8px', fontSize: 11.5 }}
+                          onClick={(e) => e.stopPropagation()}
+                          title={item.url.includes('redfin.com') ? 'Open listing in Redfin' : 'Open listing in Zillow'}
+                        >
+                          {item.url.includes('redfin.com') ? 'Redfin' : 'Zillow'} <ExternalLink size={11} />
+                        </a>
+                      )}
+                      {item.id.startsWith('custom-') && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="Remove custom listing"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCustomListings((prev) => prev.filter((x) => x.id !== item.id));
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
