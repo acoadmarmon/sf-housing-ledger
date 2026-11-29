@@ -17,6 +17,7 @@ const TREND_METRICS = [
 ];
 
 export default function TrendsView({
+  market,
   summary,
   neighborhoods,
   liveDb,
@@ -27,12 +28,17 @@ export default function TrendsView({
   assumptions,
   initialSlug,
 }) {
+  const marketId = market?.id || 'sf';
+  const regionNoun = market?.regionNoun || 'Neighborhood';
+  const benchmarkLabel = market?.benchmarkLabel || 'SF Citywide';
+  const defaultSlugs = market?.defaultTrendSlugs || ['noe-valley', 'glen-park', 'bernal-heights', 'st-marys-park'];
+
   const [selectedSlugs, setSelectedSlugs] = useState(() =>
     initialSlug
-      ? [initialSlug, 'noe-valley', 'glen-park', 'bernal-heights', 'st-marys-park']
+      ? [initialSlug, ...defaultSlugs]
           .filter((v, i, a) => a.indexOf(v) === i)
           .slice(0, 4)
-      : ['noe-valley', 'glen-park', 'bernal-heights', 'st-marys-park']
+      : defaultSlugs
   );
   const [includeCity, setIncludeCity] = useState(true);
   const [metricId, setMetricId] = useState('medianSalePrice');
@@ -64,7 +70,7 @@ export default function TrendsView({
     if (!missing.length) return;
     let active = true;
     setLoading(true);
-    loadNeighborhoodBatch(missing)
+    loadNeighborhoodBatch(missing, marketId)
       .then((items) => {
         if (!active) return;
         setDetailsMap((prev) => {
@@ -78,7 +84,7 @@ export default function TrendsView({
     return () => {
       active = false;
     };
-  }, [selectedSlugs, detailsMap]);
+  }, [selectedSlugs, detailsMap, marketId]);
 
   const latestRate = liveDb?.dbStats?.rate30 || summary?.mortgageRates?.latest30 || 7.21;
   const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
@@ -99,8 +105,8 @@ export default function TrendsView({
     return pts.map((p) => ({ ...p, value: (p.value / base) * 100 }));
   };
 
-  // Precompute live DB aggregate per selected neighborhood (+ citywide only when DB is citywide)
-  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
+  // Precompute live DB aggregate per selected area (+ regional benchmark when DB covers the full market)
+  const isTargetScoped = marketId === 'sf' && (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
   const liveAggBySlug = useMemo(() => {
     const out = {};
     if (!modeledLiveListings.length) return out;
@@ -192,7 +198,7 @@ export default function TrendsView({
       recordHistDate(cityRaw);
       out.push({
         id: 'sf-city',
-        label: 'SF Citywide',
+        label: benchmarkLabel,
         color: '#141a21',
         dashed: true,
         data: toChartSeries(cityRaw, metric, indexed, pickLiveMetricValue(liveAggBySlug.SF_CITY, true)),
@@ -214,7 +220,7 @@ export default function TrendsView({
       primarySeries: out,
       primaryCrossoverDate: maxHistDate || summary?.meta?.latestRedfinPeriod || null,
     };
-  }, [includeCity, summary, propertyType, selectedSlugs, detailsMap, metric, metricId, indexed, horizonMonths, ctx, liveAggBySlug, liveDotMode, liveDate]);
+  }, [includeCity, summary, propertyType, selectedSlugs, detailsMap, metric, metricId, indexed, horizonMonths, ctx, liveAggBySlug, liveDotMode, liveDate, benchmarkLabel]);
 
   // Secondary panel: Zillow ZHVI long-horizon bridged into live DB
   const zhviKey = propertyType === 'Single Family Residential' ? 'sfr' : propertyType === 'Condo/Co-op' ? 'condo' : 'all';
@@ -284,11 +290,11 @@ export default function TrendsView({
 
   return (
     <div className="stack-lg">
-      {/* Neighborhood Comparison Picker */}
+      {/* Region Comparison Picker */}
       <section className="card">
         <div className="card-header" style={{ marginBottom: 12 }}>
           <div>
-            <h2 className="card-title">Neighborhood Comparison</h2>
+            <h2 className="card-title">{regionNoun} Comparison</h2>
           </div>
           <div className="filter-group">
             <select
@@ -297,7 +303,7 @@ export default function TrendsView({
               value={addSlug}
               onChange={(e) => handleAdd(e.target.value)}
             >
-              <option value="">+ Add neighborhood...</option>
+              <option value="">+ Add {regionNoun.toLowerCase()}...</option>
               {(neighborhoods || [])
                 .filter((n) => !selectedSlugs.includes(n.slug))
                 .map((n) => (
@@ -322,7 +328,7 @@ export default function TrendsView({
               className={`btn btn-sm ${includeCity ? 'btn-ink' : ''}`}
               onClick={() => setIncludeCity((v) => !v)}
             >
-              {includeCity ? '✓ SF Citywide' : '+ SF Citywide'}
+              {includeCity ? `✓ ${benchmarkLabel}` : `+ ${benchmarkLabel}`}
             </button>
             <button
               type="button"

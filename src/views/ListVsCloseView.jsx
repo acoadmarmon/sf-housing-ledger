@@ -6,6 +6,7 @@ import { loadNeighborhoodDetail } from '../services/dataClient';
 import { aggregateLiveListings, appendLivePoint, sampleEvenly } from '../utils/liveAggregator';
 
 export default function ListVsCloseView({
+  market,
   summary,
   neighborhoods,
   liveDb,
@@ -16,6 +17,11 @@ export default function ListVsCloseView({
   selectedSlug,
   onSelectNeighborhood,
 }) {
+  const marketId = market?.id || 'sf';
+  const benchmarkFull = market?.benchmarkFull || 'San Francisco Citywide';
+  const regionNoun = market?.regionNoun || 'Neighborhood';
+  const regionPlural = market?.regionPlural || 'Neighborhoods';
+
   const [focusSlug, setFocusSlug] = useState(selectedSlug || 'SF_CITY');
   const [nhoodDetail, setNhoodDetail] = useState(null);
   const [dotMode, setDotMode] = useState('both'); // 'both' | 'close' | 'ask'
@@ -30,18 +36,18 @@ export default function ListVsCloseView({
       return;
     }
     let active = true;
-    loadNeighborhoodDetail(focusSlug)
+    loadNeighborhoodDetail(focusSlug, marketId)
       .then((data) => active && setNhoodDetail(data))
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [focusSlug]);
+  }, [focusSlug, marketId]);
 
   const activeBlock = useMemo(() => {
     if (focusSlug === 'SF_CITY' || !nhoodDetail) {
       return {
-        label: 'San Francisco Citywide',
+        label: benchmarkFull,
         block: summary?.city?.byType?.[propertyType] || summary?.city?.byType?.['All Residential'],
       };
     }
@@ -49,7 +55,7 @@ export default function ListVsCloseView({
       label: nhoodDetail.name,
       block: nhoodDetail.byType?.[propertyType] || nhoodDetail.byType?.['All Residential'],
     };
-  }, [focusSlug, nhoodDetail, summary, propertyType]);
+  }, [focusSlug, nhoodDetail, summary, propertyType, benchmarkFull]);
 
   const sliced = useMemo(() => {
     const arr = activeBlock.block?.series || [];
@@ -60,7 +66,7 @@ export default function ListVsCloseView({
   const crossoverDate = sliced.length ? sliced[sliced.length - 1].date : summary?.meta?.latestRedfinPeriod;
   const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
 
-  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
+  const isTargetScoped = marketId === 'sf' && (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
   const liveAgg = useMemo(() => {
     const agg = aggregateLiveListings(modeledLiveListings, {
       propertyType,
@@ -215,7 +221,7 @@ export default function ListVsCloseView({
               if (e.target.value !== 'SF_CITY') onSelectNeighborhood?.(e.target.value);
             }}
           >
-            <option value="SF_CITY">San Francisco Citywide</option>
+            <option value="SF_CITY">{benchmarkFull}</option>
             {(neighborhoods || []).map((n) => (
               <option key={n.slug} value={n.slug}>
                 {n.name}
@@ -304,7 +310,7 @@ export default function ListVsCloseView({
         </div>
       </section>
 
-      {/* Neighborhood Bidding Heat Scatter */}
+      {/* Region Bidding Heat Scatter */}
       <section className="card">
         <div className="card-header">
           <div>
@@ -327,7 +333,7 @@ export default function ListVsCloseView({
         <div className="card">
           <div className="card-header" style={{ marginBottom: 10 }}>
             <div>
-              <h3 className="card-title">Fiercest Over-Asking Neighborhoods</h3>
+              <h3 className="card-title">Fiercest Over-Asking {regionPlural}</h3>
               <p className="card-subtitle">Highest average Sale-to-List Ratio ({propertyType}).</p>
             </div>
           </div>
@@ -335,7 +341,7 @@ export default function ListVsCloseView({
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Neighborhood</th>
+                  <th>{regionNoun}</th>
                   <th className="num">Sale / List</th>
                   <th className="num">% Over Ask</th>
                   <th className="num">DOM</th>
@@ -358,7 +364,7 @@ export default function ListVsCloseView({
         <div className="card">
           <div className="card-header" style={{ marginBottom: 10 }}>
             <div>
-              <h3 className="card-title">Most Negotiable Neighborhoods</h3>
+              <h3 className="card-title">Most Negotiable {regionPlural}</h3>
               <p className="card-subtitle">Lowest average Sale-to-List Ratio ({propertyType}).</p>
             </div>
           </div>
@@ -366,7 +372,7 @@ export default function ListVsCloseView({
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Neighborhood</th>
+                  <th>{regionNoun}</th>
                   <th className="num">Sale / List</th>
                   <th className="num">% Over Ask</th>
                   <th className="num">DOM</th>

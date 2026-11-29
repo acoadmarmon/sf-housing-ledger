@@ -1,50 +1,58 @@
 /**
- * Unified Data Client (Static GitHub Pages + Local Dev)
- * Reads directly from `./data/*.json` exported by scripts/build_dataset.py & scripts/daily_sync.py.
- * Caches per-neighborhood JSON files in memory for instant repeat switching.
+ * Multi-Market Unified Data Client (Static GitHub Pages + Local Dev)
+ * Loads isolated market datasets from `./data/...` per market registry config
+ * and caches per-region detail JSONs keyed by `${marketId}:${slug}`.
  */
 
-const BASE = (import.meta.env.BASE_URL || './').replace(/\/?$/, '/');
-const dataUrl = (rel) => `${BASE}data/${rel}`;
+import { MARKETS } from '../registry/markets';
 
-const nhoodCache = new Map();
+const BASE = (import.meta.env.BASE_URL || './').replace(/\/?$/, '/');
+const assetUrl = (rel) => `${BASE}${rel.replace(/^\/+/, '')}`;
+
+const detailCache = new Map();
 
 async function fetchJson(relPath) {
-  const resp = await fetch(dataUrl(relPath), { cache: 'no-cache' });
+  const resp = await fetch(assetUrl(relPath), { cache: 'no-cache' });
   if (!resp.ok) {
     throw new Error(`Failed to load ${relPath} (HTTP ${resp.status})`);
   }
   return resp.json();
 }
 
-export async function loadSummary() {
-  return fetchJson('sf_summary.json');
+function getMarketFiles(marketId = 'sf') {
+  return (MARKETS[marketId] || MARKETS.sf).files;
 }
 
-export async function loadNeighborhoodsIndex() {
-  return fetchJson('sf_neighborhoods_index.json');
+export async function loadSummary(marketId = 'sf') {
+  return fetchJson(getMarketFiles(marketId).summary);
 }
 
-export async function loadGeo() {
-  return fetchJson('sf_geo.json');
+export async function loadNeighborhoodsIndex(marketId = 'sf') {
+  return fetchJson(getMarketFiles(marketId).index);
 }
 
-export async function loadLiveListingsDb() {
-  return fetchJson('live_listings.json');
+export async function loadGeo(marketId = 'sf') {
+  return fetchJson(getMarketFiles(marketId).geo);
 }
 
-export async function loadNeighborhoodDetail(slug) {
+export async function loadLiveListingsDb(marketId = 'sf') {
+  return fetchJson(getMarketFiles(marketId).live);
+}
+
+export async function loadNeighborhoodDetail(slug, marketId = 'sf') {
   if (!slug) return null;
-  if (nhoodCache.has(slug)) return nhoodCache.get(slug);
-  const data = await fetchJson(`nhoods/${encodeURIComponent(slug)}.json`);
-  nhoodCache.set(slug, data);
+  const key = `${marketId}:${slug}`;
+  if (detailCache.has(key)) return detailCache.get(key);
+  const dir = getMarketFiles(marketId).nhoodDir;
+  const data = await fetchJson(`${dir}/${encodeURIComponent(slug)}.json`);
+  detailCache.set(key, data);
   return data;
 }
 
-export async function loadNeighborhoodBatch(slugs = []) {
+export async function loadNeighborhoodBatch(slugs = [], marketId = 'sf') {
   const unique = [...new Set(slugs.filter(Boolean))];
   const results = await Promise.all(
-    unique.map((s) => loadNeighborhoodDetail(s).catch(() => null))
+    unique.map((s) => loadNeighborhoodDetail(s, marketId).catch(() => null))
   );
   return results.filter(Boolean);
 }

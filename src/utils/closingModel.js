@@ -9,7 +9,7 @@ import {
   calcRateNormalizedPrice,
 } from './mortgage';
 
-// SF ZIP-to-primary-neighborhood fallback for RentCast MLS records that omit subdivision
+// ZIP-to-primary-area fallbacks for RentCast MLS records that omit subdivision
 const SF_ZIP_FALLBACK = {
   '94102': 'Hayes Valley',
   '94103': 'South of Market',
@@ -36,6 +36,33 @@ const SF_ZIP_FALLBACK = {
   '94133': 'North Beach',
   '94134': 'Visitacion Valley',
   '94158': 'Mission Bay',
+  // Lake Tahoe, Truckee & Surrounding ZIPs
+  '96161': 'Truckee',
+  '96160': 'Truckee',
+  '96162': 'Truckee',
+  '95728': 'Soda Springs / Donner Summit',
+  '96146': 'Olympic Valley',
+  '96145': 'Tahoe City',
+  '96140': 'Carnelian Bay',
+  '96148': 'Tahoe Vista',
+  '96143': 'Kings Beach',
+  '96141': 'Homewood',
+  '96142': 'Tahoma',
+  '96150': 'South Lake Tahoe',
+  '96151': 'South Lake Tahoe',
+  '96155': 'South Lake Tahoe',
+  '96158': 'South Lake Tahoe',
+  '89451': 'Incline Village',
+  '89450': 'Incline Village',
+  '89402': 'Crystal Bay',
+  '89413': 'Glenbrook',
+  '89448': 'Zephyr Cove',
+  '89449': 'Stateline',
+  '96126': 'Sierraville',
+  '96120': 'Markleeville / Kirkwood',
+  '89423': 'Minden',
+  '89460': 'Gardnerville',
+  '89410': 'Gardnerville',
 };
 
 const ALIAS_MAP = {
@@ -51,6 +78,16 @@ const ALIAS_MAP = {
   'bernal': 'bernal heights',
   'potrero': 'potrero hill',
   'rincon hill': 'south beach',
+  'squaw valley': 'olympic valley',
+  'palisades tahoe': 'olympic valley',
+  'sunnyside-tahoe city': 'tahoe city',
+  'alpine meadows': 'tahoe city',
+  'soda springs': 'soda springs / donner summit',
+  'norden': 'soda springs / donner summit',
+  'serene lakes': 'soda springs / donner summit',
+  'tahoe keys': 'south lake tahoe',
+  'markleeville': 'markleeville / kirkwood',
+  'kirkwood': 'markleeville / kirkwood',
 };
 
 export function normalizePropertyType(raw) {
@@ -75,6 +112,17 @@ export function calcSfTransferTax(price) {
   else if (price > 1000000) ratePer1000 = 7.5;
   else if (price > 250000) ratePer1000 = 6.8;
   return Math.round((price / 1000) * ratePer1000);
+}
+
+export function calcMarketTransferTax(price, mode = 'sf', state = 'CA') {
+  if (!price || price <= 0) return 0;
+  if (mode === 'tahoe') {
+    // CA counties (Nevada/Placer/El Dorado/Sierra/Alpine): $1.10 per $1,000
+    // NV Washoe/Douglas counties (Incline/Zephyr/Stateline/Minden): ~$3.90-$4.10 per $1,000
+    const ratePer1000 = String(state || '').toUpperCase() === 'NV' ? 4.0 : 1.1;
+    return Math.round((price / 1000) * ratePer1000);
+  }
+  return calcSfTransferTax(price);
 }
 
 export function buildNeighborhoodLookup(neighborhoods = []) {
@@ -111,10 +159,20 @@ export function matchNeighborhood(rawName, zip, byKey) {
   return null;
 }
 
-export function modelListingClosing(listing, matchedNhood, cityFallback, mortgageRatePct, assumptions = {}) {
+export function modelListingClosing(
+  listing,
+  matchedNhood,
+  cityFallback,
+  mortgageRatePct,
+  assumptions = {},
+  market = null
+) {
   const cfg = { ...DEFAULT_ASSUMPTIONS, ...assumptions };
   const listPrice = Number(listing.listPrice) || 0;
   const propType = normalizePropertyType(listing.propertyType);
+  const transferTaxMode = market?.transferTaxMode || 'sf';
+  const benchmarkFallbackLabel = market?.benchmarkLabel || 'SF Citywide';
+  const regionState = matchedNhood?.state || (String(listing.zip || '').startsWith('89') ? 'NV' : 'CA');
 
   const latestType = matchedNhood?.latestByType?.[propType];
   const latestAll = matchedNhood?.latestByType?.['All Residential'];
@@ -134,7 +192,7 @@ export function modelListingClosing(listing, matchedNhood, cityFallback, mortgag
     latestAll?.trailing12mSaleToList ||
     latestAll?.saleToList ||
     latestCity?.saleToList ||
-    104.0;
+    (transferTaxMode === 'tahoe' ? 98.0 : 104.0);
 
   const benchmarkSource = listing.overrideSaleToListPct
     ? 'Custom Override'
@@ -144,7 +202,7 @@ export function modelListingClosing(listing, matchedNhood, cityFallback, mortgag
     ? `${matchedNhood.name} (${propType.replace(' Residential', '')})`
     : latestAll?.saleToList
     ? `${matchedNhood.name} (All Types)`
-    : `SF Citywide (${propType.replace(' Residential', '')})`;
+    : `${benchmarkFallbackLabel} (${propType.replace(' Residential', '')})`;
 
   const likelyClosingPrice = Math.round(listPrice * (rawRatio / 100));
   const expectedOverAsk = likelyClosingPrice - listPrice;
@@ -153,7 +211,7 @@ export function modelListingClosing(listing, matchedNhood, cityFallback, mortgag
   const buyerClosingCosts = Math.round(likelyClosingPrice * (cfg.buyerClosingCostPct / 100));
   const downPaymentDollars = Math.round(likelyClosingPrice * (cfg.downPaymentPct / 100));
   const totalCashToClose = downPaymentDollars + buyerClosingCosts;
-  const sfTransferTax = calcSfTransferTax(likelyClosingPrice);
+  const sfTransferTax = calcMarketTransferTax(likelyClosingPrice, transferTaxMode, regionState);
 
   const isCondo = propType.includes('Condo') || propType.includes('Townhouse');
   const hoaMonthly =
@@ -198,7 +256,7 @@ export function modelListingClosing(listing, matchedNhood, cityFallback, mortgag
     propertyType: propType,
     hoaMonthly,
     matchedSlug: matchedNhood?.slug || null,
-    matchedNeighborhoodName: matchedNhood?.name || listing.neighborhood || 'San Francisco',
+    matchedNeighborhoodName: matchedNhood?.name || listing.neighborhood || market?.shortLabel || 'San Francisco',
     matchedDistrict: matchedNhood?.district || '',
     benchmarkSource,
     saleToListRatioPct: Number(rawRatio.toFixed(1)),
@@ -236,7 +294,7 @@ function calcMeanStd(values) {
  * Compute how many standard deviations each listing's likelyClosingPrice sits
  * from its peer mean (Neighborhood + Type if n>=3 -> Neighborhood All if n>=3 -> SF Type -> SF All).
  */
-export function attachClosingZScores(listings = []) {
+export function attachClosingZScores(listings = [], marketShort = 'SF') {
   if (!listings.length) return [];
 
   const byNhoodType = new Map();
@@ -248,7 +306,7 @@ export function attachClosingZScores(listings = []) {
     const v = l.likelyClosingPrice;
     if (v == null || !Number.isFinite(v)) continue;
     allVals.push(v);
-    const slug = l.matchedSlug || l.matchedNeighborhoodName || 'sf';
+    const slug = l.matchedSlug || l.matchedNeighborhoodName || 'region';
     const pt = l.propertyType || 'All Residential';
     const ntKey = `${slug}::${pt}`;
     if (!byNhoodType.has(ntKey)) byNhoodType.set(ntKey, []);
@@ -287,10 +345,10 @@ export function attachClosingZScores(listings = []) {
     if (v == null || !Number.isFinite(v)) {
       return { ...l, zScore: null, peerMeanClose: null, peerStdClose: null, peerCount: 0, zScoreScope: '' };
     }
-    const slug = l.matchedSlug || l.matchedNeighborhoodName || 'sf';
+    const slug = l.matchedSlug || l.matchedNeighborhoodName || 'region';
     const pt = l.propertyType || 'All Residential';
     const shortPt = pt.replace(' Residential', '');
-    const nhoodName = l.matchedNeighborhoodName || 'San Francisco';
+    const nhoodName = l.matchedNeighborhoodName || marketShort;
 
     let stats = statsNT.get(`${slug}::${pt}`);
     let scope = stats ? `${nhoodName} · ${shortPt} (n=${stats.n})` : '';
@@ -300,11 +358,11 @@ export function attachClosingZScores(listings = []) {
     }
     if (!stats) {
       stats = statsT.get(pt);
-      scope = stats ? `SF ${shortPt} (n=${stats.n})` : '';
+      scope = stats ? `${marketShort} ${shortPt} (n=${stats.n})` : '';
     }
     if (!stats && statsAll) {
       stats = statsAll;
-      scope = `SF All (n=${stats.n})`;
+      scope = `${marketShort} All (n=${stats.n})`;
     }
 
     if (!stats) {
@@ -385,7 +443,7 @@ export function parseRedfinCsv(csvText) {
       id: `redfin-csv-${r}-${address.slice(0, 12).replace(/\W+/g, '')}`,
       source: 'Redfin CSV Import',
       address,
-      neighborhood: (iLoc >= 0 && cols[iLoc]) || 'San Francisco',
+      neighborhood: (iLoc >= 0 && cols[iLoc]) || '',
       zip: iZip >= 0 ? cols[iZip] : '',
       propertyType: normalizePropertyType(iProp >= 0 ? cols[iProp] : ''),
       listPrice: price,

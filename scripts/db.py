@@ -29,6 +29,7 @@ def init_schema(conn: sqlite3.Connection):
         """
         CREATE TABLE IF NOT EXISTS daily_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            market TEXT NOT NULL DEFAULT 'sf',
             run_date TEXT NOT NULL,
             ran_at TEXT NOT NULL,
             source TEXT NOT NULL,
@@ -45,6 +46,7 @@ def init_schema(conn: sqlite3.Connection):
 
         CREATE TABLE IF NOT EXISTS listings (
             listing_id TEXT PRIMARY KEY,
+            market TEXT NOT NULL DEFAULT 'sf',
             source TEXT NOT NULL,
             address TEXT NOT NULL,
             neighborhood TEXT,
@@ -89,6 +91,11 @@ def init_schema(conn: sqlite3.Connection):
         CREATE INDEX IF NOT EXISTS idx_history_listing ON listing_price_history(listing_id);
         """
     )
+    for tbl in ("listings", "daily_runs"):
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if "market" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN market TEXT NOT NULL DEFAULT 'sf'")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_listings_market ON listings(market, status)")
     conn.commit()
 
 
@@ -117,10 +124,16 @@ def upsert_mortgage_rate(conn: sqlite3.Connection, obs_date: str, rate30: float 
     conn.commit()
 
 
-def ingest_active_listings(conn: sqlite3.Connection, items: list[dict], run_date: str, source: str) -> dict:
+def ingest_active_listings(
+    conn: sqlite3.Connection,
+    items: list[dict],
+    run_date: str,
+    source: str,
+    market: str = "sf",
+) -> dict:
     """
-    Upsert today's active listings, log price history & price drops,
-    and mark previously active listings from the same source that disappeared as Off-Market.
+    Upsert today's active listings for a specific market, log price history & price drops,
+    and mark previously active listings from the same market + source that disappeared as Off-Market.
     """
     seen_ids = set()
     new_count = 0
@@ -144,14 +157,14 @@ def ingest_active_listings(conn: sqlite3.Connection, items: list[dict], run_date
             conn.execute(
                 """
                 INSERT INTO listings (
-                    listing_id, source, address, neighborhood, zip, property_type,
+                    listing_id, market, source, address, neighborhood, zip, property_type,
                     beds, baths, sqft, hoa_monthly, year_built, lat, lng, url,
                     initial_price, current_price, price_drop_count, dom,
                     status, first_seen_at, last_seen_at, off_market_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'Active', ?, ?, NULL)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'Active', ?, ?, NULL)
                 """,
                 (
-                    lid, source, it.get("address", ""), it.get("neighborhood", "San Francisco"),
+                    lid, market, source, it.get("address", ""), it.get("neighborhood", ""),
                     it.get("zip", ""), it.get("propertyType", "Single Family Residential"),
                     it.get("beds"), it.get("baths"), it.get("sqft"), it.get("hoaMonthly"),
                     it.get("yearBuilt"), it.get("lat"), it.get("lng"), it.get("url", ""),
@@ -166,7 +179,7 @@ def ingest_active_listings(conn: sqlite3.Connection, items: list[dict], run_date
             conn.execute(
                 """
                 UPDATE listings SET
-                    address = ?, neighborhood = ?, zip = ?, property_type = ?,
+                    market = ?, address = ?, neighborhood = ?, zip = ?, property_type = ?,
                     beds = COALESCE(?, beds), baths = COALESCE(?, baths),
                     sqft = COALESCE(?, sqft), hoa_monthly = COALESCE(?, hoa_monthly),
                     url = COALESCE(NULLIF(?, ''), url),
@@ -175,7 +188,7 @@ def ingest_active_listings(conn: sqlite3.Connection, items: list[dict], run_date
                 WHERE listing_id = ?
                 """,
                 (
-                    it.get("address", ""), it.get("neighborhood", "San Francisco"),
+                    market, it.get("address", ""), it.get("neighborhood", ""),
                     it.get("zip", ""), it.get("propertyType", "Single Family Residential"),
                     it.get("beds"), it.get("baths"), it.get("sqft"), it.get("hoaMonthly"),
                     it.get("url", ""), price, drops, dom, run_date, lid,
@@ -192,12 +205,12 @@ def ingest_active_listings(conn: sqlite3.Connection, items: list[dict], run_date
             (lid, run_date, price, dom),
         )
 
-    # Mark previously active listings from this source that didn't appear today as Off-Market
+    # Mark previously active listings from this market + source that didn't appear today as Off-Market
     off_market_count = 0
     if seen_ids:
         prev_active = conn.execute(
-            "SELECT listing_id FROM listings WHERE source = ? AND status = 'Active'",
-            (source,),
+            "SELECT listing_id FROM listings WHERE market = ? AND source = ? AND status = 'Active'",
+            (market, source),
         ).fetchall()
         missing = [r["listing_id"] for r in prev_active if r["listing_id"] not in seen_ids]
         for mid in missing:
@@ -216,12 +229,12 @@ def ingest_active_listings(conn: sqlite3.Connection, items: list[dict], run_date
     }
 
 
-def prune_non_target_listings(conn: sqlite3.Connection, allowed_names: list[str]) -> int:
-    """Remove listings outside the configured target neighborhoods so off-market/stats stay clean."""
+def prune_non_target_listings(conn: sqlite3.Connection, allowed_names: list[str], market: str = "sf") -> int:
+    """Remove listings outside the configured target neighborhoods within a market."""
     if not allowed_names:
         return 0
     allowed_set = {n.strip().lower() for n in allowed_names if n.strip()}
-    rows = conn.execute("SELECT listing_id, neighborhood FROM listings").fetchall()
+    rows = conn.execute("SELECT listing_id, neighborhood FROM listings WHERE market = ?", (market,)).fetchall()
     to_remove = [
         r["listing_id"]
         for r in rows
@@ -237,18 +250,19 @@ def prune_non_target_listings(conn: sqlite3.Connection, allowed_names: list[str]
 
 
 def log_run(conn: sqlite3.Connection, *, run_date: str, source: str, status: str,
-            api_calls_used: int = 0, stats: dict | None = None,
+            market: str = "sf", api_calls_used: int = 0, stats: dict | None = None,
             rate30: float | None = None, rate15: float | None = None, notes: str = ""):
     st = stats or {}
     conn.execute(
         """
         INSERT INTO daily_runs (
-            run_date, ran_at, source, status, api_calls_used,
+            market, run_date, ran_at, source, status, api_calls_used,
             active_count, new_count, price_drop_count, off_market_count,
             rate30, rate15, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
+            market,
             run_date,
             datetime.now(timezone.utc).isoformat(),
             source,
@@ -271,8 +285,9 @@ def export_live_json(
     out_path: str,
     fallback_sample_path: str | None = None,
     target_neighborhoods: list[str] | None = None,
+    market: str = "sf",
 ):
-    """Export SQLite database contents into a compact static JSON payload for GitHub Pages."""
+    """Export SQLite database contents for a single market into a compact static JSON payload."""
     ym = datetime.now(timezone.utc).strftime("%Y-%m")
     used_month = monthly_api_calls_used(conn, ym)
 
@@ -283,16 +298,18 @@ def export_live_json(
     recent_runs = [
         dict(r)
         for r in conn.execute(
-            "SELECT run_date, ran_at, source, status, api_calls_used, active_count, new_count, price_drop_count, off_market_count, rate30, notes FROM daily_runs ORDER BY id DESC LIMIT 14"
+            "SELECT market, run_date, ran_at, source, status, api_calls_used, active_count, new_count, price_drop_count, off_market_count, rate30, notes FROM daily_runs WHERE market = ? ORDER BY id DESC LIMIT 14",
+            (market,),
         ).fetchall()
     ]
 
-    # Fetch live DB listings (preferring RentCast Live MLS over demo if live rows exist)
     live_active = conn.execute(
-        "SELECT * FROM listings WHERE source != 'SF Benchmark Snapshot' AND status = 'Active' ORDER BY last_seen_at DESC, current_price ASC LIMIT 500"
+        "SELECT * FROM listings WHERE market = ? AND source != 'SF Benchmark Snapshot' AND status = 'Active' ORDER BY last_seen_at DESC, current_price ASC LIMIT 500",
+        (market,),
     ).fetchall()
     live_off = conn.execute(
-        "SELECT * FROM listings WHERE source != 'SF Benchmark Snapshot' AND status = 'Off-Market' ORDER BY off_market_at DESC LIMIT 60"
+        "SELECT * FROM listings WHERE market = ? AND source != 'SF Benchmark Snapshot' AND status = 'Off-Market' ORDER BY off_market_at DESC LIMIT 60",
+        (market,),
     ).fetchall()
 
     mode = "live-db" if live_active else "demo-seed"
@@ -310,6 +327,7 @@ def export_live_json(
             price_drop_amt = int(r["initial_price"]) - int(r["current_price"])
             out.append({
                 "id": r["listing_id"],
+                "market": r["market"],
                 "source": r["source"],
                 "address": r["address"],
                 "neighborhood": r["neighborhood"],
@@ -339,7 +357,8 @@ def export_live_json(
         off_market_out = hydrate(live_off)
     else:
         demo_rows = conn.execute(
-            "SELECT * FROM listings WHERE status = 'Active' ORDER BY current_price ASC"
+            "SELECT * FROM listings WHERE market = ? AND status = 'Active' ORDER BY current_price ASC",
+            (market,),
         ).fetchall()
         if demo_rows:
             listings_out = hydrate(demo_rows)
@@ -354,6 +373,7 @@ def export_live_json(
 
     payload = {
         "dbStats": {
+            "market": market,
             "mode": mode,
             "targetNeighborhoods": target_neighborhoods or [],
             "lastRunAt": last_run["ran_at"] if last_run else datetime.now(timezone.utc).isoformat(),

@@ -1,7 +1,8 @@
 import React, { Component, useEffect, useMemo, useState } from 'react';
-import { SlidersHorizontal, Database } from 'lucide-react';
+import { SlidersHorizontal, Database, Building2, Mountain } from 'lucide-react';
 import { DASHBOARD_VIEWS } from './registry/views';
 import { PROPERTY_TYPES, TIME_HORIZONS } from './registry/metrics';
+import { MARKETS, MARKET_LIST } from './registry/markets';
 import { DEFAULT_ASSUMPTIONS } from './utils/mortgage';
 import {
   attachClosingZScores,
@@ -42,39 +43,85 @@ class ViewErrorBoundary extends Component {
   }
 }
 
+function getInitialMarketId() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const m = params.get('market');
+    if (m && MARKETS[m]) return m;
+  } catch {}
+  return 'sf';
+}
+
 export default function App() {
+  const [marketId, setMarketId] = useState(getInitialMarketId);
+  const market = MARKETS[marketId] || MARKETS.sf;
+
   const [activeViewId, setActiveViewId] = useState('overview');
   const [propertyType, setPropertyType] = useState('All Residential');
   const [horizonId, setHorizonId] = useState('5Y');
-  const [assumptions, setAssumptions] = useState(DEFAULT_ASSUMPTIONS);
+  const [assumptions, setAssumptions] = useState(() => ({
+    ...DEFAULT_ASSUMPTIONS,
+    propertyTaxPct: (MARKETS[getInitialMarketId()] || MARKETS.sf).defaultPropertyTaxPct,
+  }));
   const [showAssumptions, setShowAssumptions] = useState(false);
 
   const [summary, setSummary] = useState(null);
   const [neighborhoods, setNeighborhoods] = useState([]);
   const [geo, setGeo] = useState(null);
   const [liveDb, setLiveDb] = useState(null);
-  const [selectedSlug, setSelectedSlug] = useState('noe-valley');
+  const [selectedSlug, setSelectedSlug] = useState(market.defaultSelectedSlug);
   const [inspectedListing, setInspectedListing] = useState(null);
   const [focusedListingId, setFocusedListingId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
+  const switchMarket = (nextId) => {
+    if (nextId === marketId || !MARKETS[nextId]) return;
+    const nextMarket = MARKETS[nextId];
+    setMarketId(nextId);
+    setSelectedSlug(nextMarket.defaultSelectedSlug);
+    setInspectedListing(null);
+    setFocusedListingId(null);
+    setAssumptions((prev) => ({
+      ...prev,
+      propertyTaxPct: nextMarket.defaultPropertyTaxPct,
+    }));
+    try {
+      const url = new URL(window.location.href);
+      if (nextId === 'sf') url.searchParams.delete('market');
+      else url.searchParams.set('market', nextId);
+      window.history.replaceState({}, '', url.toString());
+    } catch {}
+  };
+
   useEffect(() => {
     let active = true;
+    document.title = (MARKETS[marketId] || MARKETS.sf).title;
+    setLoading(true);
+    setLoadError('');
+    setSummary(null);
+    setNeighborhoods([]);
+    setGeo(null);
+    setLiveDb(null);
+
     Promise.all([
-      loadSummary(),
-      loadNeighborhoodsIndex(),
-      loadGeo(),
-      loadLiveListingsDb().catch(() => null),
+      loadSummary(marketId),
+      loadNeighborhoodsIndex(marketId),
+      loadGeo(marketId),
+      loadLiveListingsDb(marketId).catch(() => null),
     ])
       .then(([sumData, nhData, geoData, liveData]) => {
         if (!active) return;
+        const list = nhData.neighborhoods || [];
         setSummary(sumData);
-        setNeighborhoods(nhData.neighborhoods || []);
+        setNeighborhoods(list);
         setGeo(geoData);
         setLiveDb(liveData);
-        if (nhData.neighborhoods?.length && !nhData.neighborhoods.some((n) => n.slug === 'noe-valley')) {
-          setSelectedSlug(nhData.neighborhoods[0].slug);
+        const defSlug = (MARKETS[marketId] || MARKETS.sf).defaultSelectedSlug;
+        if (list.length && list.some((n) => n.slug === defSlug)) {
+          setSelectedSlug(defSlug);
+        } else if (list.length) {
+          setSelectedSlug(list[0].slug);
         }
       })
       .catch((err) => active && setLoadError(err.message))
@@ -82,13 +129,13 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [marketId]);
 
   const updateAssumptions = (patch) => {
     setAssumptions((prev) => ({ ...prev, ...patch }));
   };
 
-  // Pre-model all active live DB listings once so every chart view can scatter clickable house dots
+  // Pre-model all active live DB listings for the current market only
   const modeledLiveListings = useMemo(() => {
     const raw = liveDb?.listings || [];
     if (!raw.length || !neighborhoods.length) return [];
@@ -97,10 +144,11 @@ export default function App() {
     return attachClosingZScores(
       raw.map((item) => {
         const matched = matchNeighborhood(item.neighborhood, item.zip, lookup);
-        return modelListingClosing(item, matched, summary?.city, rate, assumptions);
-      })
+        return modelListingClosing(item, matched, summary?.city, rate, assumptions, market);
+      }),
+      market.cityShort
     );
-  }, [liveDb, neighborhoods, summary, assumptions]);
+  }, [liveDb, neighborhoods, summary, assumptions, market]);
 
   const horizonMonths = TIME_HORIZONS.find((h) => h.id === horizonId)?.months || 60;
   const activeView = DASHBOARD_VIEWS.find((v) => v.id === activeViewId) || DASHBOARD_VIEWS[0];
@@ -108,23 +156,47 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {/* Master Market Switcher Bar (Separate Markets: SF vs. Tahoe & Truckee) */}
+      <div className="market-bar" role="navigation" aria-label="Market Selector">
+        <div className="market-bar-inner">
+          <div className="market-tabs">
+            {MARKET_LIST.map((m) => {
+              const Icon = m.id === 'tahoe' ? Mountain : Building2;
+              return (
+                <button
+                  key={m.id}
+                  id={`market-tab-${m.id}`}
+                  type="button"
+                  className={`market-tab ${marketId === m.id ? 'active' : ''}`}
+                  onClick={() => switchMarket(m.id)}
+                >
+                  <Icon size={14} />
+                  {m.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+          <span className="market-bar-note">
+            Isolated market ledgers · Switch region above
+          </span>
+        </div>
+      </div>
+
       {/* Top Masthead & Navigation */}
       <header className="topbar">
         <div className="topbar-inner">
           <div className="topbar-row">
             <div className="brand">
-              <span className="brand-mark" aria-hidden="true">SF</span>
+              <span className="brand-mark" aria-hidden="true">{market.mark}</span>
               <div>
-                <div className="brand-title">San Francisco Housing Ledger</div>
-                <div className="brand-sub">
-                  Neighborhood Market Intelligence · Redfin MLS, Zillow ZHVI &amp; FRED Rates
-                </div>
+                <div className="brand-title">{market.title}</div>
+                <div className="brand-sub">{market.subtitle}</div>
               </div>
             </div>
 
             <div className="topbar-meta">
               {liveDb?.dbStats && (
-                <div className="rate-chip" title="Daily SQLite sync via GitHub Actions">
+                <div className="rate-chip" title="Automated SQLite sync via GitHub Actions">
                   <Database size={12} />
                   <span>{liveDb.dbStats.mode === 'live-db' ? 'Live DB' : 'DB Seeded'}</span>
                   <strong>{liveDb.dbStats.activeCount} active</strong>
@@ -150,6 +222,10 @@ export default function App() {
           <nav className="nav-tabs" aria-label="Dashboard Views">
             {DASHBOARD_VIEWS.map((view) => {
               const Icon = view.icon;
+              const label =
+                view.id === 'trends' && market.id === 'tahoe'
+                  ? 'Area Trends'
+                  : view.label;
               return (
                 <button
                   key={view.id}
@@ -159,7 +235,7 @@ export default function App() {
                   onClick={() => setActiveViewId(view.id)}
                 >
                   <Icon size={14} />
-                  {view.label}
+                  {label}
                 </button>
               );
             })}
@@ -239,7 +315,7 @@ export default function App() {
             </div>
             <div className="field">
               <label>
-                <span>SF Property Tax</span>
+                <span>{market.propertyTaxLabel}</span>
                 <span className="mono">{assumptions.propertyTaxPct}%</span>
               </label>
               <input
@@ -247,7 +323,7 @@ export default function App() {
                 step="0.02"
                 className="input mono"
                 value={assumptions.propertyTaxPct}
-                onChange={(e) => updateAssumptions({ propertyTaxPct: Number(e.target.value) || 1.18 })}
+                onChange={(e) => updateAssumptions({ propertyTaxPct: Number(e.target.value) || market.defaultPropertyTaxPct })}
               />
             </div>
             <div className="field">
@@ -279,7 +355,12 @@ export default function App() {
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => setAssumptions(DEFAULT_ASSUMPTIONS)}
+              onClick={() =>
+                setAssumptions({
+                  ...DEFAULT_ASSUMPTIONS,
+                  propertyTaxPct: market.defaultPropertyTaxPct,
+                })
+              }
             >
               Reset Defaults
             </button>
@@ -291,15 +372,17 @@ export default function App() {
       <main className="main-content">
         {loading ? (
           <div className="card" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>
-            Loading San Francisco neighborhood market datasets...
+            Loading {market.shortLabel} market datasets...
           </div>
         ) : loadError ? (
           <div className="card" style={{ padding: 28, color: 'var(--accent-crimson)' }}>
             <strong>Dataset Error:</strong> {loadError}
           </div>
         ) : (
-          <ViewErrorBoundary resetKey={activeViewId}>
+          <ViewErrorBoundary resetKey={`${marketId}-${activeViewId}`}>
             <ViewComponent
+              key={marketId}
+              market={market}
               summary={summary}
               neighborhoods={neighborhoods}
               geo={geo}
@@ -326,6 +409,7 @@ export default function App() {
       <ListingModal
         listing={inspectedListing}
         assumptions={assumptions}
+        market={market}
         onClose={() => setInspectedListing(null)}
         onOpenInLiveTab={(listing) => {
           setFocusedListingId(listing.id);
@@ -337,7 +421,7 @@ export default function App() {
       <footer className="app-footer">
         <div className="app-footer-inner">
           <span>
-            Redfin Data Center ({summary?.meta?.latestRedfinPeriod || '2026-10-31'}) · Zillow ZHVI · FRED MORTGAGE30US · DataSF · RentCast MLS
+            {market.footerSources} ({summary?.meta?.latestRedfinPeriod || '2026-10-31'})
           </span>
           <span className="mono" style={{ color: 'var(--ink-secondary)', fontWeight: 500 }}>
             Built by Neon :)

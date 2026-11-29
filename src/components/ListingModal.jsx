@@ -6,6 +6,7 @@ import { fmtZScore } from '../utils/closingModel';
 export default function ListingModal({
   listing,
   assumptions,
+  market,
   onClose,
   onOpenInLiveTab,
 }) {
@@ -19,6 +20,8 @@ export default function ListingModal({
   }, [listing, onClose]);
 
   if (!listing) return null;
+  const regionNoun = market?.regionNoun || 'Neighborhood';
+  const transferTaxLabel = market?.transferTaxLabel || 'SF Transfer Tax (seller-paid norm)';
 
   return (
     <div
@@ -161,18 +164,18 @@ export default function ListingModal({
             </div>
           )}
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-            <span>Neighborhood Median Closing ({listing.matchedNeighborhoodName}):</span>
+            <span>{regionNoun} Median Closing ({listing.matchedNeighborhoodName}):</span>
             <strong className="mono">{fmtCurrency(listing.nhoodMedianSale)}</strong>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-            <span>Likely Close vs. Neighborhood Median:</span>
+            <span>Likely Close vs. {regionNoun} Median:</span>
             <strong className={`mono ${(listing.vsNhoodMedianPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
               {fmtPct(listing.vsNhoodMedianPct, true)}
             </strong>
           </div>
           {listing.likelyClosePpsf && listing.nhoodMedianPpsf && (
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-              <span>Likely Close $/SqFt vs. Nhood (${Math.round(listing.nhoodMedianPpsf)}/sf):</span>
+              <span>Likely Close $/SqFt vs. {regionNoun} (${Math.round(listing.nhoodMedianPpsf)}/sf):</span>
               <strong className={`mono ${(listing.vsNhoodPpsfPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
                 ${listing.likelyClosePpsf}/sf ({fmtPct(listing.vsNhoodPpsfPct, true)})
               </strong>
@@ -183,7 +186,7 @@ export default function ListingModal({
             <strong className="mono">{fmtCurrency(listing.rateNormalizedClose)}</strong>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-            <span>SF Transfer Tax (seller-paid norm):</span>
+            <span>{transferTaxLabel}:</span>
             <span className="mono">{fmtCurrency(listing.sfTransferTax)}</span>
           </div>
         </div>

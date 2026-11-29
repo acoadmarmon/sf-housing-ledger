@@ -7,6 +7,7 @@ import { fmtCurrency, fmtMonth, fmtPct, fmtNumber, calcMonthlyPITI, calcRateNorm
 import { aggregateLiveListings, appendLivePoint, sampleEvenly } from '../utils/liveAggregator';
 
 export default function OverviewView({
+  market,
   summary,
   neighborhoods,
   geo,
@@ -20,6 +21,9 @@ export default function OverviewView({
   onSelectNeighborhood,
   onOpenTrends,
 }) {
+  const isSf = !market || market.id === 'sf';
+  const regionNoun = market?.regionNoun || 'Neighborhood';
+  const regionPlural = market?.regionPlural || 'Neighborhoods';
   const [mapMetricId, setMapMetricId] = useState('medianSalePrice');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState({ key: 'medianSalePrice', dir: 'desc' });
@@ -99,7 +103,7 @@ export default function OverviewView({
   };
 
   const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
-  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
+  const isTargetScoped = isSf && (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
   const cityLiveAgg = useMemo(
     () => (isTargetScoped ? null : aggregateLiveListings(modeledLiveListings, { propertyType, slug: 'SF_CITY', liveDate })),
     [modeledLiveListings, propertyType, liveDate, isTargetScoped]
@@ -208,7 +212,7 @@ export default function OverviewView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Neighborhood Map</h2>
+              <h2 className="card-title">{regionNoun} Map</h2>
               <p className="card-subtitle">
                 {fmtMonth(summary?.meta?.latestRedfinPeriod)} · {propertyType}
               </p>
@@ -229,6 +233,7 @@ export default function OverviewView({
           </div>
 
           <SFMap
+            market={market}
             geo={geo}
             valuesBySlug={valuesBySlug}
             metric={mapMetric}
@@ -238,13 +243,13 @@ export default function OverviewView({
         </div>
 
         <div className="stack-lg">
-          {/* Selected Neighborhood Spotlight */}
+          {/* Selected Region Spotlight */}
           {selectedRow && (
             <div className="card">
               <div className="card-header" style={{ marginBottom: 12 }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent-primary)', fontSize: 11.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                    <MapPin size={13} /> {selectedRow.district || 'San Francisco'}
+                    <MapPin size={13} /> {selectedRow.district || market?.shortLabel || 'San Francisco'}
                   </div>
                   <h3 className="card-title" style={{ marginTop: 2 }}>{selectedRow.name}</h3>
                 </div>
@@ -296,11 +301,11 @@ export default function OverviewView({
             </div>
           )}
 
-          {/* Citywide Listing vs Closing Mini Chart */}
+          {/* Market Benchmark Listing vs Closing Mini Chart */}
           <div className="card">
             <div className="card-header" style={{ marginBottom: 10 }}>
               <div>
-                <h3 className="card-title">Citywide Closing vs. New Listing</h3>
+                <h3 className="card-title">{market?.benchmarkLabel || 'Citywide'} Closing vs. New Listing</h3>
                 <p className="card-subtitle">{propertyType}</p>
               </div>
             </div>
@@ -336,11 +341,11 @@ export default function OverviewView({
         </div>
       </section>
 
-      {/* Full Neighborhood Directory Table */}
+      {/* Full Region Directory Table */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Neighborhoods ({filteredRows.length})</h2>
+            <h2 className="card-title">{regionPlural} ({filteredRows.length})</h2>
           </div>
           <div style={{ position: 'relative' }}>
             <Search
@@ -351,7 +356,7 @@ export default function OverviewView({
               id="neighborhood-search"
               className="input"
               style={{ paddingLeft: 30, minWidth: 230 }}
-              placeholder="Filter SF neighborhoods..."
+              placeholder={market?.searchPlaceholder || 'Filter neighborhoods...'}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -362,7 +367,7 @@ export default function OverviewView({
           <table className="data-table">
             <thead>
               <tr>
-                <th onClick={() => toggleSort('name')}>Neighborhood</th>
+                <th onClick={() => toggleSort('name')}>{regionNoun}</th>
                 <th className="num" onClick={() => toggleSort('medianSalePrice')}>Closing Price</th>
                 <th className="num" onClick={() => toggleSort('salePriceYoy')}>YoY %</th>
                 <th className="num" onClick={() => toggleSort('saleToList')}>Sale / List</th>

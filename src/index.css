@@ -104,6 +104,64 @@ button, input, select, textarea {
   overflow-x: clip;
 }
 
+/* ---------- Master Market Switcher Bar ---------- */
+.market-bar {
+  background: var(--bg-ink);
+  color: var(--ink-inverse);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.market-bar-inner {
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 7px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.market-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.market-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.market-tab:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.market-tab.active {
+  background: var(--accent-primary);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.market-bar-note {
+  font-size: 11.5px;
+  color: #94a3b8;
+  font-weight: 500;
+}
+
 .topbar {
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
@@ -887,6 +945,7 @@ button, input, select, textarea {
 }
 
 @media (max-width: 640px) {
+  .market-bar-inner,
   .topbar-inner,
   .filter-strip-inner,
   .main-content {

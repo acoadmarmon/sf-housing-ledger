@@ -54,6 +54,7 @@ function parsePriceInput(raw) {
 }
 
 export default function LiveListingsView({
+  market,
   summary,
   neighborhoods,
   liveDb,
@@ -61,6 +62,12 @@ export default function LiveListingsView({
   propertyType,
   assumptions,
 }) {
+  const marketId = market?.id || 'sf';
+  const regionNoun = market?.regionNoun || 'Neighborhood';
+  const regionPlural = market?.regionPlural || 'Neighborhoods';
+  const regionShort = marketId === 'sf' ? 'Nhood' : 'Area';
+  const storageKey = marketId === 'sf' ? STORAGE_CUSTOM_KEY : `${STORAGE_CUSTOM_KEY}_${marketId}`;
+
   const [sourceMode, setSourceMode] = useState('db-active'); // 'db-active' | 'db-drops' | 'db-off' | 'csv'
   const [nhoodFilter, setNhoodFilter] = useState('ALL');
   const [searchText, setSearchText] = useState('');
@@ -72,7 +79,7 @@ export default function LiveListingsView({
   const [csvListings, setCsvListings] = useState([]);
   const [customListings, setCustomListings] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_CUSTOM_KEY) || '[]');
+      return JSON.parse(localStorage.getItem(storageKey) || '[]');
     } catch {
       return [];
     }
@@ -96,9 +103,9 @@ export default function LiveListingsView({
   const [showAddForm, setShowAddForm] = useState(false);
   const [form, setForm] = useState({
     address: '',
-    neighborhood: 'Noe Valley',
+    neighborhood: market?.defaultManualNeighborhood || 'Noe Valley',
     propertyType: 'Single Family Residential',
-    listPrice: '1850000',
+    listPrice: marketId === 'tahoe' ? '1250000' : '1850000',
     beds: '3',
     baths: '2.5',
     sqft: '1900',
@@ -112,9 +119,9 @@ export default function LiveListingsView({
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_CUSTOM_KEY, JSON.stringify(customListings));
+      localStorage.setItem(storageKey, JSON.stringify(customListings));
     } catch {}
-  }, [customListings]);
+  }, [storageKey, customListings]);
 
   const nhoodLookup = useMemo(() => buildNeighborhoodLookup(neighborhoods), [neighborhoods]);
 
@@ -133,26 +140,27 @@ export default function LiveListingsView({
     const enriched = attachClosingZScores(
       raw.map((item) => {
         const matched = matchNeighborhood(item.neighborhood, item.zip, nhoodLookup);
-        return modelListingClosing(item, matched, summary?.city, latestRate, assumptions);
-      })
+        return modelListingClosing(item, matched, summary?.city, latestRate, assumptions, market);
+      }),
+      market?.cityShort || 'SF'
     );
 
     if (sourceMode === 'db-drops') {
       return enriched.filter((x) => (x.priceDropAmount || 0) > 0);
     }
     return enriched;
-  }, [sourceMode, csvListings, customListings, liveDb, nhoodLookup, summary, latestRate, assumptions]);
+  }, [sourceMode, csvListings, customListings, liveDb, nhoodLookup, summary, latestRate, assumptions, market]);
 
-  // Distinct matched neighborhoods present in current listings (filtered by property type)
+  // Distinct matched regions present in current listings (filtered by property type)
   const availableNhoods = useMemo(() => {
     const counts = new Map();
     for (const l of modeledListings) {
       if (propertyType !== 'All Residential' && l.propertyType !== propertyType) continue;
-      const nm = l.matchedNeighborhoodName || 'San Francisco';
+      const nm = l.matchedNeighborhoodName || market?.shortLabel || 'San Francisco';
       counts.set(nm, (counts.get(nm) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [modeledListings, propertyType]);
+  }, [modeledListings, propertyType, market]);
 
   // Quick-select neighborhood pills: if user is typing a neighborhood name, surface matching neighborhoods; otherwise top 10
   const quickNhoodChips = useMemo(() => {
@@ -219,7 +227,7 @@ export default function LiveListingsView({
     [visibleListings, selectedListingId]
   );
 
-  // Lazy-load selected listing's neighborhood 5Y closing price curve
+  // Lazy-load selected listing's region 5Y closing price curve
   useEffect(() => {
     const slug = selectedListing?.matchedSlug;
     if (!slug) {
@@ -227,13 +235,13 @@ export default function LiveListingsView({
       return;
     }
     let active = true;
-    loadNeighborhoodDetail(slug)
+    loadNeighborhoodDetail(slug, marketId)
       .then((d) => active && setSelectedNhoodHistory(d))
       .catch(() => active && setSelectedNhoodHistory(null));
     return () => {
       active = false;
     };
-  }, [selectedListing?.matchedSlug]);
+  }, [selectedListing?.matchedSlug, marketId]);
 
   const handleCsvFile = async (file) => {
     if (!file) return;
@@ -258,7 +266,7 @@ export default function LiveListingsView({
     const item = {
       id: `custom-${Date.now()}`,
       source: 'Manual Entry',
-      address: form.address.trim() || 'Custom SF Listing',
+      address: form.address.trim() || `Custom ${market?.cityShort || 'SF'} Listing`,
       neighborhood: form.neighborhood,
       propertyType: form.propertyType,
       listPrice: Number(form.listPrice),
@@ -339,7 +347,7 @@ export default function LiveListingsView({
         },
         {
           id: 'nhood-list',
-          label: 'Neighborhood List (Live = Active Ask)',
+          label: `${regionNoun} List (Live = Active Ask)`,
           color: '#76808e',
           dashed: true,
           data: nhoodLiveAgg ? appendLivePoint(histList, nhoodLiveAgg.date, nhoodLiveAgg.medianListPrice) : histList,
@@ -354,7 +362,7 @@ export default function LiveListingsView({
         },
       ],
     };
-  }, [selectedListing, selectedNhoodHistory, summary, liveDb, modeledListings]);
+  }, [selectedListing, selectedNhoodHistory, summary, liveDb, modeledListings, regionNoun]);
 
   const dbStats = liveDb?.dbStats;
 
@@ -375,7 +383,7 @@ export default function LiveListingsView({
                 </span>
               )}
             </div>
-            <h2 className="card-title">Live SF Listings &amp; Closing Cost Model</h2>
+            <h2 className="card-title">{market?.liveSectionTitle || 'Live Listings & Closing Cost Model'}</h2>
           </div>
           <button
             type="button"
@@ -398,12 +406,14 @@ export default function LiveListingsView({
                 <span
                   className="mono"
                   title={
-                    dbStats.targetNeighborhoods?.length
+                    marketId === 'sf' && dbStats.targetNeighborhoods?.length
                       ? `1.58 mi radius around ${dbStats.targetNeighborhoods.join(', ')}`
-                      : 'SF Citywide'
+                      : market?.liveScopeLabel || 'Marketwide'
                   }
                 >
-                  {dbStats.targetNeighborhoods?.length ? 'South-Central Radius' : 'SF Citywide'}
+                  {marketId === 'sf' && dbStats.targetNeighborhoods?.length
+                    ? 'South-Central Radius'
+                    : market?.liveScopeLabel || 'Marketwide'}
                 </span>
               </div>
             </div>
@@ -425,7 +435,7 @@ export default function LiveListingsView({
               <div className="kpi-value">
                 {dbStats.monthlyApiCallsUsed} / {dbStats.monthlyApiCallCap}
               </div>
-              <div className="kpi-footer"><span>1 call/day stays inside 50 free/mo</span></div>
+              <div className="kpi-footer"><span>1 call/day (alternates SF &amp; Tahoe) · 50 free/mo</span></div>
             </div>
           </div>
         )}
@@ -477,10 +487,10 @@ export default function LiveListingsView({
               className="select"
               value={nhoodFilter}
               onChange={(e) => setNhoodFilter(e.target.value)}
-              aria-label="Filter by neighborhood"
+              aria-label={`Filter by ${regionNoun.toLowerCase()}`}
               style={{ flex: '1 1 170px', minWidth: 0 }}
             >
-              <option value="ALL">All Neighborhoods ({availableNhoods.reduce((a, [, c]) => a + c, 0)})</option>
+              <option value="ALL">All {regionPlural} ({availableNhoods.reduce((a, [, c]) => a + c, 0)})</option>
               {availableNhoods.map(([name, cnt]) => (
                 <option key={name} value={name}>
                   {name} ({cnt})
@@ -496,7 +506,7 @@ export default function LiveListingsView({
                 id="live-listing-search"
                 className="input"
                 style={{ paddingLeft: 28, paddingRight: searchText ? 28 : 10, width: '100%' }}
-                placeholder="Search neighborhood, address, ZIP..."
+                placeholder={`Search ${regionNoun.toLowerCase()}, address, ZIP...`}
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
               />
@@ -692,7 +702,7 @@ export default function LiveListingsView({
             />
             <Upload size={20} style={{ color: 'var(--accent-primary)', marginBottom: 6 }} />
             <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-              Drop a Redfin &ldquo;Download All&rdquo; San Francisco CSV here (or click to browse)
+              {market?.csvHint || 'Drop a Redfin "Download All" CSV here (or click to browse)'}
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 4 }}>
               Parsed 100% locally in your browser — supports up to 350 listings per Redfin export.
@@ -731,13 +741,13 @@ export default function LiveListingsView({
               <input
                 className="input"
                 required
-                placeholder="e.g. 428 Jersey St"
+                placeholder={market?.manualAddressPlaceholder || 'e.g. 428 Jersey St'}
                 value={form.address}
                 onChange={(e) => setForm({ ...form, address: e.target.value })}
               />
             </div>
             <div className="field">
-              <label>Neighborhood</label>
+              <label>{regionNoun}</label>
               <select
                 className="select"
                 value={form.neighborhood}
@@ -961,18 +971,18 @@ export default function LiveListingsView({
                 </div>
               )}
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                <span>Neighborhood Median Closing ({selectedListing.matchedNeighborhoodName}):</span>
+                <span>{regionNoun} Median Closing ({selectedListing.matchedNeighborhoodName}):</span>
                 <strong className="mono">{fmtCurrency(selectedListing.nhoodMedianSale)}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                <span>Likely Close vs. Neighborhood Median:</span>
+                <span>Likely Close vs. {regionNoun} Median:</span>
                 <strong className={`mono ${(selectedListing.vsNhoodMedianPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
                   {fmtPct(selectedListing.vsNhoodMedianPct, true)}
                 </strong>
               </div>
               {selectedListing.likelyClosePpsf && selectedListing.nhoodMedianPpsf && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                  <span>Likely Close $/SqFt vs. Nhood (${Math.round(selectedListing.nhoodMedianPpsf)}/sf):</span>
+                  <span>Likely Close $/SqFt vs. {regionShort} (${Math.round(selectedListing.nhoodMedianPpsf)}/sf):</span>
                   <strong className={`mono ${(selectedListing.vsNhoodPpsfPct || 0) <= 0 ? 'delta-down' : 'delta-up'}`}>
                     ${selectedListing.likelyClosePpsf}/sf ({fmtPct(selectedListing.vsNhoodPpsfPct, true)})
                   </strong>
@@ -983,7 +993,7 @@ export default function LiveListingsView({
                 <strong className="mono">{fmtCurrency(selectedListing.rateNormalizedClose)}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                <span>SF Transfer Tax (typically seller-paid):</span>
+                <span>{market?.transferTaxLabel || 'Transfer Tax'}:</span>
                 <span className="mono">{fmtCurrency(selectedListing.sfTransferTax)}</span>
               </div>
               {selectedListing.firstSeenAt && (
@@ -1011,10 +1021,10 @@ export default function LiveListingsView({
           <table className="data-table">
             <thead>
               <tr>
-                <th>Address &amp; Neighborhood</th>
+                <th>Address &amp; {regionNoun}</th>
                 <th>Type</th>
                 <th className="num" onClick={() => toggleSort('listPrice')}>List Price</th>
-                <th className="num" onClick={() => toggleSort('saleToListRatioPct')}>Nhood S/L</th>
+                <th className="num" onClick={() => toggleSort('saleToListRatioPct')}>{regionShort} S/L</th>
                 <th className="num" onClick={() => toggleSort('likelyClosingPrice')}>Likely Close</th>
                 <th className="num" onClick={() => toggleSort('zScore')}>vs Mean (<span style={{ textTransform: 'none' }}>σ</span>)</th>
                 <th className="num" onClick={() => toggleSort('totalCashToClose')}>Cash to Close</th>

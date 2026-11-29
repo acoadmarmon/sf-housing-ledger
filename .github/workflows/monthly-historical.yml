@@ -8,9 +8,15 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: monthly-historical
+  cancel-in-progress: false
 
 jobs:
-  refresh-historical:
+  refresh-and-build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,12 +27,17 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Fetch latest Redfin Data Center, Zillow ZHVI, FRED & DataSF datasets
+      - name: Fetch & compile SF historical datasets (Redfin, Zillow, FRED, DataSF)
         run: |
           python3 scripts/fetch_data.py
           python3 scripts/build_dataset.py
 
-      - name: Commit updated historical neighborhood JSONs
+      - name: Fetch & compile Tahoe & Truckee historical datasets (Redfin, Zillow, FRED, Census TIGER)
+        run: |
+          python3 scripts/fetch_tahoe_data.py
+          python3 scripts/build_tahoe_dataset.py
+
+      - name: Commit updated historical JSONs
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -34,6 +45,38 @@ jobs:
           if git diff --cached --quiet; then
             echo "No historical changes to commit."
           else
-            git commit -m "data: monthly Redfin/Zillow SF historical refresh ($(date -u +%Y-%m))"
+            git commit -m "data: monthly Redfin/Zillow SF & Tahoe historical refresh ($(date -u +%Y-%m))"
             git push
           fi
+
+      - name: Setup Node & rebuild GitHub Pages
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install & Build
+        env:
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+        run: |
+          npm ci
+          npm run build
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+  deploy:
+    needs: refresh-and-build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy updated site to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

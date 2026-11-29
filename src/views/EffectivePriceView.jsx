@@ -12,6 +12,7 @@ import { aggregateLiveListings, appendLivePoint, sampleEvenly } from '../utils/l
 const SENSITIVITY_RATES = [4.0, 5.0, 5.5, 6.0, 6.5, 7.0, 7.21, 7.5, 8.0];
 
 export default function EffectivePriceView({
+  market,
   summary,
   neighborhoods,
   liveDb,
@@ -24,6 +25,9 @@ export default function EffectivePriceView({
   selectedSlug,
   onSelectNeighborhood,
 }) {
+  const marketId = market?.id || 'sf';
+  const benchmarkFull = market?.benchmarkFull || 'San Francisco Citywide';
+
   const [focusSlug, setFocusSlug] = useState(selectedSlug || 'SF_CITY');
   const [nhoodDetail, setNhoodDetail] = useState(null);
 
@@ -37,13 +41,13 @@ export default function EffectivePriceView({
       return;
     }
     let active = true;
-    loadNeighborhoodDetail(focusSlug)
+    loadNeighborhoodDetail(focusSlug, marketId)
       .then((data) => active && setNhoodDetail(data))
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [focusSlug]);
+  }, [focusSlug, marketId]);
 
   const latestRate = liveDb?.dbStats?.rate30 || summary?.mortgageRates?.latest30 || 7.21;
   const rateByMonth = summary?.mortgageRates?.monthly30 || {};
@@ -51,7 +55,7 @@ export default function EffectivePriceView({
   const activeBlock = useMemo(() => {
     if (focusSlug === 'SF_CITY' || !nhoodDetail) {
       return {
-        label: 'San Francisco Citywide',
+        label: benchmarkFull,
         block: summary?.city?.byType?.[propertyType] || summary?.city?.byType?.['All Residential'],
       };
     }
@@ -59,7 +63,7 @@ export default function EffectivePriceView({
       label: nhoodDetail.name,
       block: nhoodDetail.byType?.[propertyType] || nhoodDetail.byType?.['All Residential'],
     };
-  }, [focusSlug, nhoodDetail, summary, propertyType]);
+  }, [focusSlug, nhoodDetail, summary, propertyType, benchmarkFull]);
 
   const enrichedSeries = useMemo(() => {
     const raw = activeBlock.block?.series || [];
@@ -88,7 +92,7 @@ export default function EffectivePriceView({
   const crossoverDate = latestPoint.date || summary?.meta?.latestRedfinPeriod;
   const liveDate = liveDb?.dbStats?.lastRunDate || '2026-11-29';
 
-  const isTargetScoped = (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
+  const isTargetScoped = marketId === 'sf' && (liveDb?.dbStats?.targetNeighborhoods?.length || 0) > 0;
   const liveAgg = useMemo(() => {
     const agg = aggregateLiveListings(modeledLiveListings, {
       propertyType,
@@ -210,7 +214,7 @@ export default function EffectivePriceView({
               if (e.target.value !== 'SF_CITY') onSelectNeighborhood?.(e.target.value);
             }}
           >
-            <option value="SF_CITY">San Francisco Citywide</option>
+            <option value="SF_CITY">{benchmarkFull}</option>
             {(neighborhoods || []).map((n) => (
               <option key={n.slug} value={n.slug}>
                 {n.name}
