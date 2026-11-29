@@ -313,9 +313,9 @@ export default function TimeSeriesChart({
               />
               {ref.label && (
                 <text
-                  x={W - pad.right - 4}
+                  x={ref.align === 'left' ? pad.left + 6 : W - pad.right - 4}
                   y={y - 5}
-                  textAnchor="end"
+                  textAnchor={ref.align === 'left' ? 'start' : 'end'}
                   fill={ref.color || '#4e5968'}
                   fontSize="11"
                   fontWeight="600"

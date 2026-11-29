@@ -33,7 +33,7 @@ export default function LiveListingsView({
   const [sourceMode, setSourceMode] = useState('db-active'); // 'db-active' | 'db-drops' | 'db-off' | 'csv'
   const [nhoodFilter, setNhoodFilter] = useState('ALL');
   const [searchText, setSearchText] = useState('');
-  const [sortBy, setSortBy] = useState({ key: 'likelyClosingPrice', dir: 'asc' });
+  const [sortBy, setSortBy] = useState({ key: 'dom', dir: 'asc' });
 
   const [csvListings, setCsvListings] = useState([]);
   const [customListings, setCustomListings] = useState(() => {
@@ -231,12 +231,14 @@ export default function LiveListingsView({
         {
           value: selectedListing.likelyClosingPrice,
           label: `Likely Close: ${fmtCurrency(selectedListing.likelyClosingPrice, true)}`,
+          align: 'right',
           color: '#c84b31',
           dashed: false,
         },
         {
           value: selectedListing.listPrice,
           label: `Ask: ${fmtCurrency(selectedListing.listPrice, true)}`,
+          align: 'left',
           color: '#32547d',
           dashed: true,
         },
@@ -244,7 +246,7 @@ export default function LiveListingsView({
       markers: [
         {
           value: selectedListing.likelyClosingPrice,
-          label: 'Est. Close',
+          label: '',
           color: '#c84b31',
         },
       ],
