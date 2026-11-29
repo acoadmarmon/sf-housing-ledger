@@ -101,6 +101,7 @@ button, input, select, textarea {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
 }
 
 .topbar {
@@ -247,6 +248,8 @@ button, input, select, textarea {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .filter-label {
@@ -260,6 +263,9 @@ button, input, select, textarea {
 
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -277,6 +283,7 @@ button, input, select, textarea {
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
+  flex: 0 1 auto;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
@@ -353,6 +360,7 @@ button, input, select, textarea {
   color: var(--ink-primary);
   font-size: 13px;
   outline: none;
+  max-width: 100%;
   transition: border-color 0.14s ease;
 }
 
@@ -496,6 +504,7 @@ button, input, select, textarea {
   border-radius: var(--radius-lg);
   padding: 20px 22px;
   box-shadow: var(--shadow-card);
+  min-width: 0;
 }
 
 .card-header {
@@ -505,6 +514,11 @@ button, input, select, textarea {
   gap: 14px;
   flex-wrap: wrap;
   margin-bottom: 16px;
+}
+
+.card-header > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card-title {
@@ -533,10 +547,16 @@ button, input, select, textarea {
   align-items: start;
 }
 
+.grid-2 > *,
+.grid-map-layout > * {
+  min-width: 0;
+}
+
 .stack-lg {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  min-width: 0;
 }
 
 /* ---------- Badges & Deltas ---------- */
@@ -852,6 +872,13 @@ button, input, select, textarea {
   .main-content {
     padding-left: 14px;
     padding-right: 14px;
+  }
+  .card {
+    padding: 16px;
+  }
+  .segmented button {
+    padding: 5px 8px;
+    font-size: 11.5px;
   }
   .verdict-headline {
     font-size: 22px;
