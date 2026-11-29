@@ -2,36 +2,42 @@ import React, { useMemo, useRef, useState } from 'react';
 import { fmtMonthShort } from '../utils/mortgage';
 
 /**
- * Interactive SVG Time-Series Chart
+ * Interactive SVG Time-Series Chart with clickable live listing scatter overlay.
  * Supports:
- *  - Multiple lines (neighborhoods or metrics)
- *  - Optional shaded spread band between series[0] and series[1] (e.g. Closing vs Listing or Effective vs Nominal)
- *  - Optional secondary right Y-axis (e.g. FRED 30Y Mortgage Rate overlay)
- *  - Optional horizontal reference line (e.g. 100% Sale-to-List parity or a live listing's price!)
- *  - Synchronized hover crosshair + rich tooltip
+ *  - Multiple trend lines (neighborhoods or metrics)
+ *  - Optional shaded spread band between series[0] and series[1]
+ *  - Optional secondary right Y-axis (e.g. FRED 30Y Mortgage Rate)
+ *  - Optional horizontal reference lines
+ *  - Optional clickable `scatterPoints` plotted in a dedicated right-hand LIVE band
+ *    so individual active houses can be inspected directly against historical curves
  */
 export default function TimeSeriesChart({
-  series = [], // [{ id, label, color, dashed, area, axis: 'left'|'right', data: [{ date, value }] }]
+  series = [],
   height = 310,
   yFormat = (v) => String(v),
   yRightFormat = (v) => `${v}%`,
   yRightLabel = '',
-  spreadBetween = null, // [indexA, indexB] to shade gap between two left-axis series
-  referenceLines = [],  // [{ value, label, color, dashed }]
-  markers = [],         // [{ date, value, label, color }] e.g. Live listing dot on historical curve
+  spreadBetween = null,
+  referenceLines = [],
+  markers = [],
+  scatterPoints = [], // [{ id, value, color, label, sublabel, dom, selected, listing }]
+  onScatterClick = null,
   emptyMessage = 'No historical observations for this filter combination.',
 }) {
   const wrapRef = useRef(null);
   const [hoverIdx, setHoverIdx] = useState(null);
+  const [hoverPoint, setHoverPoint] = useState(null);
 
+  const hasScatter = scatterPoints && scatterPoints.length > 0;
   const W = 780;
   const H = height;
   const hasRight = series.some((s) => s.axis === 'right' && s.data?.some((d) => d.value != null));
-  const pad = { top: 20, right: hasRight ? 58 : 22, bottom: 32, left: 68 };
+  const liveBandW = hasScatter ? 66 : 0;
+  const pad = { top: 22, right: (hasRight ? 58 : 20) + liveBandW, bottom: 32, left: 68 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
 
-  const { dates, leftDomain, rightDomain, seriesMaps } = useMemo(() => {
+  const { dates, leftDomain, rightDomain, seriesMaps, positionedScatter } = useMemo(() => {
     const dateSet = new Set();
     const maps = series.map((s) => {
       const m = new Map();
@@ -75,6 +81,20 @@ export default function TimeSeriesChart({
       }
     }
 
+    // Expand Y domain to fit normal scatter points cleanly without letting a $25M outlier crush the trend lines
+    const baseMax = Number.isFinite(lMax) ? lMax : 0;
+    const baseMin = Number.isFinite(lMin) ? lMin : 0;
+    const softCap = baseMax > 0 ? baseMax * 1.55 : Infinity;
+    const softFloor = baseMin > 0 ? baseMin * 0.45 : -Infinity;
+
+    for (const sp of scatterPoints || []) {
+      if (sp.value != null && !Number.isNaN(sp.value)) {
+        const v = Number(sp.value);
+        if (v <= softCap && v > lMax) lMax = v;
+        if (v >= softFloor && v < lMin) lMin = v;
+      }
+    }
+
     if (!Number.isFinite(lMin)) {
       lMin = 0;
       lMax = 100;
@@ -99,13 +119,33 @@ export default function TimeSeriesChart({
       rMax = rMax + span * 0.12;
     }
 
+    // Position scatter points inside the right-hand LIVE band (spread by DOM + deterministic hash jitter)
+    const bandStart = pad.left + plotW + 10;
+    const bandInnerW = Math.max(24, liveBandW - 18);
+    const positioned = (scatterPoints || [])
+      .filter((sp) => sp.value != null && !Number.isNaN(sp.value))
+      .map((sp, i) => {
+        const v = Number(sp.value);
+        const cappedHigh = v > lMax;
+        const cappedLow = v < lMin;
+        const clampedV = Math.max(lMin, Math.min(lMax, v));
+        const cy = pad.top + plotH - ((clampedV - lMin) / (lMax - lMin || 1)) * plotH;
+        // Deterministic spread using DOM (newer listings right, older slightly left) + subtle jitter
+        const domFrac = sp.dom != null ? Math.min(1, Number(sp.dom) / 90) : ((i * 37) % 100) / 100;
+        const hash = ((i * 2654435761) >>> 0) % 100 / 100;
+        const xFrac = Math.max(0.06, Math.min(0.94, (1 - domFrac) * 0.72 + hash * 0.28));
+        const cx = bandStart + xFrac * bandInnerW;
+        return { ...sp, v, cx, cy, cappedHigh, cappedLow };
+      });
+
     return {
       dates: sortedDates,
       leftDomain: [lMin, lMax],
       rightDomain: [rMin, rMax],
       seriesMaps: maps,
+      positionedScatter: positioned,
     };
-  }, [series, referenceLines, markers]);
+  }, [series, referenceLines, markers, scatterPoints, pad.left, pad.top, plotW, plotH, liveBandW]);
 
   const xOf = (i) =>
     dates.length <= 1 ? pad.left + plotW / 2 : pad.left + (i / (dates.length - 1)) * plotW;
@@ -116,7 +156,6 @@ export default function TimeSeriesChart({
   const yRight = (v) =>
     pad.top + plotH - ((v - rightDomain[0]) / (rightDomain[1] - rightDomain[0] || 1)) * plotH;
 
-  // Optional spread polygon between two left-axis series (called unconditionally before early return)
   const spreadPath = useMemo(() => {
     if (!dates.length || !spreadBetween || spreadBetween.length !== 2) return null;
     const [aIdx, bIdx] = spreadBetween;
@@ -140,7 +179,6 @@ export default function TimeSeriesChart({
     return `M${topPts.join('L')}L${botPts.reverse().join('L')}Z`;
   }, [spreadBetween, seriesMaps, dates, leftDomain, pad.left, pad.top, plotW, plotH]);
 
-  // X ticks (~6 labels, called unconditionally before early return)
   const xTickIndices = useMemo(() => {
     if (!dates.length) return [];
     const count = Math.min(6, dates.length);
@@ -188,7 +226,6 @@ export default function TimeSeriesChart({
     return d;
   };
 
-  // Y ticks
   const yTicks = Array.from({ length: 5 }, (_, i) => {
     const frac = i / 4;
     const val = leftDomain[0] + frac * (leftDomain[1] - leftDomain[0]);
@@ -203,15 +240,22 @@ export default function TimeSeriesChart({
       })
     : [];
 
+  const rightAxisX = pad.left + plotW + liveBandW;
+
   const handleMouseMove = (e) => {
+    if (hoverPoint) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = ((e.clientX - rect.left) / rect.width) * W;
-    const clamped = Math.max(pad.left, Math.min(W - pad.right, relX));
+    if (relX > pad.left + plotW + 4) {
+      setHoverIdx(null);
+      return;
+    }
+    const clamped = Math.max(pad.left, Math.min(pad.left + plotW, relX));
     const idx = Math.round(((clamped - pad.left) / plotW) * (dates.length - 1));
     setHoverIdx(Math.max(0, Math.min(dates.length - 1, idx)));
   };
 
-  const hoverDate = hoverIdx !== null ? dates[hoverIdx] : null;
+  const hoverDate = !hoverPoint && hoverIdx !== null ? dates[hoverIdx] : null;
   const hoverX = hoverIdx !== null ? xOf(hoverIdx) : 0;
 
   return (
@@ -221,15 +265,64 @@ export default function TimeSeriesChart({
         viewBox={`0 0 ${W} ${H}`}
         style={{ width: '100%', height: 'auto', display: 'block', overflow: 'visible' }}
         onMouseMove={handleMouseMove}
-        onMouseLeave={() => setHoverIdx(null)}
+        onMouseLeave={() => {
+          setHoverIdx(null);
+          setHoverPoint(null);
+        }}
       >
         <rect x={pad.left} y={pad.top} width={plotW} height={plotH} fill="transparent" />
+
+        {/* Dedicated LIVE scatter band on the right */}
+        {hasScatter && (
+          <g>
+            <rect
+              x={pad.left + plotW + 4}
+              y={pad.top}
+              width={liveBandW - 4}
+              height={plotH}
+              rx="4"
+              fill="rgba(200, 75, 49, 0.045)"
+            />
+            <line
+              x1={pad.left + plotW + 4}
+              x2={pad.left + plotW + 4}
+              y1={pad.top}
+              y2={H - pad.bottom}
+              stroke="#cfc7b8"
+              strokeWidth="1"
+              strokeDasharray="3,3"
+            />
+            <text
+              x={pad.left + plotW + 4 + (liveBandW - 4) / 2}
+              y={13}
+              textAnchor="middle"
+              fill="#c84b31"
+              fontSize="10"
+              fontWeight="700"
+              letterSpacing="0.06em"
+            >
+              LIVE ({positionedScatter.length})
+            </text>
+            <text
+              x={pad.left + plotW + 4 + (liveBandW - 4) / 2}
+              y={H - 8}
+              textAnchor="middle"
+              fill="#c84b31"
+              fontSize="10.5"
+              fontWeight="600"
+              fontFamily="JetBrains Mono, monospace"
+            >
+              Today
+            </text>
+          </g>
+        )}
+
         {/* Horizontal gridlines */}
         {yTicks.map((t, i) => (
           <g key={i}>
             <line
               x1={pad.left}
-              x2={W - pad.right}
+              x2={rightAxisX}
               y1={t.y}
               y2={t.y}
               stroke="#e5e0d5"
@@ -253,7 +346,7 @@ export default function TimeSeriesChart({
         {rTicks.map((t, i) => (
           <text
             key={i}
-            x={W - pad.right + 8}
+            x={rightAxisX + 8}
             y={t.y + 4}
             textAnchor="start"
             fill="#76808e"
@@ -265,14 +358,7 @@ export default function TimeSeriesChart({
         ))}
 
         {yRightLabel && hasRight && (
-          <text
-            x={W - 6}
-            y={12}
-            textAnchor="end"
-            fill="#76808e"
-            fontSize="10"
-            fontWeight="600"
-          >
+          <text x={W - 4} y={13} textAnchor="end" fill="#76808e" fontSize="10" fontWeight="600">
             {yRightLabel}
           </text>
         )}
@@ -293,9 +379,7 @@ export default function TimeSeriesChart({
         ))}
 
         {/* Optional spread shading */}
-        {spreadPath && (
-          <path d={spreadPath} fill="rgba(200, 75, 49, 0.12)" stroke="none" />
-        )}
+        {spreadPath && <path d={spreadPath} fill="rgba(200, 75, 49, 0.12)" stroke="none" />}
 
         {/* Optional reference lines */}
         {referenceLines.map((ref, i) => {
@@ -304,7 +388,7 @@ export default function TimeSeriesChart({
             <g key={i}>
               <line
                 x1={pad.left}
-                x2={W - pad.right}
+                x2={rightAxisX}
                 y1={y}
                 y2={y}
                 stroke={ref.color || '#76808e'}
@@ -313,7 +397,7 @@ export default function TimeSeriesChart({
               />
               {ref.label && (
                 <text
-                  x={ref.align === 'left' ? pad.left + 6 : W - pad.right - 4}
+                  x={ref.align === 'left' ? pad.left + 6 : pad.left + plotW - 4}
                   y={y - 5}
                   textAnchor={ref.align === 'left' ? 'start' : 'end'}
                   fill={ref.color || '#4e5968'}
@@ -346,36 +430,67 @@ export default function TimeSeriesChart({
           );
         })}
 
-        {/* Optional highlight markers (e.g. live listing plotted at latest period) */}
+        {/* Optional single markers */}
         {markers.map((mk, idx) => {
-          const x = W - pad.right;
+          const x = pad.left + plotW;
           const y = yLeft(mk.value);
           return (
             <g key={idx}>
-              <circle
-                cx={x}
-                cy={y}
-                r="6"
-                fill={mk.color || '#c84b31'}
-                stroke="#ffffff"
-                strokeWidth="2"
-              />
-              <text
-                x={x - 10}
-                y={y + 4}
-                textAnchor="end"
-                fill={mk.color || '#c84b31'}
-                fontSize="11"
-                fontWeight="700"
-              >
-                {mk.label}
-              </text>
+              <circle cx={x} cy={y} r="6" fill={mk.color || '#c84b31'} stroke="#ffffff" strokeWidth="2" />
+              {mk.label && (
+                <text x={x - 10} y={y + 4} textAnchor="end" fill={mk.color || '#c84b31'} fontSize="11" fontWeight="700">
+                  {mk.label}
+                </text>
+              )}
             </g>
           );
         })}
 
-        {/* Hover crosshair + points */}
-        {hoverIdx !== null && (
+        {/* Clickable Live Listing Scatter Points */}
+        {positionedScatter.map((pt) => {
+          const isHov = hoverPoint?.id === pt.id;
+          const isSel = Boolean(pt.selected);
+          const r = isHov ? 6.5 : isSel ? 6 : 4.3;
+          return (
+            <g
+              key={pt.id}
+              data-scatter-point="1"
+              style={{ cursor: onScatterClick ? 'pointer' : 'default' }}
+              onMouseEnter={() => {
+                setHoverIdx(null);
+                setHoverPoint(pt);
+              }}
+              onMouseLeave={() => setHoverPoint(null)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onScatterClick?.(pt);
+              }}
+            >
+              {pt.cappedHigh ? (
+                <polygon
+                  points={`${pt.cx},${pt.cy - 6} ${pt.cx - 5},${pt.cy + 4} ${pt.cx + 5},${pt.cy + 4}`}
+                  fill={pt.color || '#c84b31'}
+                  fillOpacity={isHov || isSel ? 1 : 0.8}
+                  stroke={isHov || isSel ? '#141a21' : '#ffffff'}
+                  strokeWidth={isHov || isSel ? 1.8 : 1}
+                />
+              ) : (
+                <circle
+                  cx={pt.cx}
+                  cy={pt.cy}
+                  r={r}
+                  fill={pt.color || '#c84b31'}
+                  fillOpacity={isHov || isSel ? 1 : 0.72}
+                  stroke={isHov || isSel ? '#141a21' : '#ffffff'}
+                  strokeWidth={isHov || isSel ? 2 : 1.1}
+                />
+              )}
+            </g>
+          );
+        })}
+
+        {/* Hover crosshair for historical series */}
+        {hoverDate && (
           <g>
             <line
               x1={hoverX}
@@ -407,14 +522,43 @@ export default function TimeSeriesChart({
         )}
       </svg>
 
-      {/* Hover tooltip */}
+      {/* Hover tooltip for scattered live house dot */}
+      {hoverPoint && (
+        <div
+          className="chart-tooltip"
+          style={{
+            top: Math.max(8, Math.min(H - 110, (hoverPoint.cy / H) * height - 20)),
+            right: `${Math.max(4, ((W - hoverPoint.cx) / W) * 100 + 2.5)}%`,
+            maxWidth: 250,
+          }}
+        >
+          <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 2 }}>{hoverPoint.label}</div>
+          {hoverPoint.sublabel && (
+            <div style={{ fontSize: 11, color: '#cbd5e1', marginBottom: 5 }}>{hoverPoint.sublabel}</div>
+          )}
+          <div className="mono" style={{ fontSize: 12.5, fontWeight: 700, color: '#ffffff' }}>
+            {yFormat(hoverPoint.v)}
+            {hoverPoint.cappedHigh ? ' (above chart max)' : ''}
+          </div>
+          {hoverPoint.detail && (
+            <div style={{ fontSize: 11, color: '#e2e8f0', marginTop: 3 }}>{hoverPoint.detail}</div>
+          )}
+          {onScatterClick && (
+            <div style={{ fontSize: 10.5, color: '#fca5a5', marginTop: 5, fontWeight: 600 }}>
+              Click dot to inspect house →
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Hover tooltip for historical line */}
       {hoverDate && (
         <div
           className="chart-tooltip"
           style={{
             top: 12,
-            left: hoverX > W * 0.62 ? undefined : `${Math.min(72, (hoverX / W) * 100 + 2)}%`,
-            right: hoverX > W * 0.62 ? `${Math.min(72, ((W - hoverX) / W) * 100 + 2)}%` : undefined,
+            left: hoverX > W * 0.56 ? undefined : `${Math.min(68, (hoverX / W) * 100 + 2)}%`,
+            right: hoverX > W * 0.56 ? `${Math.min(68, ((W - hoverX) / W) * 100 + 2)}%` : undefined,
           }}
         >
           <div style={{ fontWeight: 700, marginBottom: 5, fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5, color: '#cbd5e1' }}>
@@ -455,6 +599,12 @@ export default function TimeSeriesChart({
             {s.label}
           </span>
         ))}
+        {hasScatter && (
+          <span className="chart-legend-item" style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#c84b31', display: 'inline-block' }} />
+            Live listings (click to inspect)
+          </span>
+        )}
       </div>
     </div>
   );

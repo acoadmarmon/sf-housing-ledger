@@ -7,6 +7,8 @@ import { loadNeighborhoodDetail } from '../services/dataClient';
 export default function ListVsCloseView({
   summary,
   neighborhoods,
+  modeledLiveListings = [],
+  onInspectListing,
   propertyType,
   horizonMonths,
   selectedSlug,
@@ -57,7 +59,6 @@ export default function ListVsCloseView({
       ? latest.medianSalePrice - latest.medianListPrice
       : null;
 
-  // Dual series: Closing vs Listing price
   const priceSeries = useMemo(
     () => [
       {
@@ -77,7 +78,26 @@ export default function ListVsCloseView({
     [sliced]
   );
 
-  // Ratio & Over-ask series
+  const livePriceScatter = useMemo(() => {
+    return modeledLiveListings
+      .filter((l) => {
+        if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
+        if (focusSlug !== 'SF_CITY' && l.matchedSlug !== focusSlug) return false;
+        return true;
+      })
+      .slice(0, 100)
+      .map((l) => ({
+        id: l.id,
+        value: l.likelyClosingPrice,
+        color: '#c84b31',
+        dom: l.dom,
+        label: l.address,
+        sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
+        detail: `Ask ${fmtCurrency(l.listPrice, true)} → Likely Close ${fmtCurrency(l.likelyClosingPrice, true)} (${fmtPct(l.saleToListRatioPct, false, 1)})`,
+        listing: l,
+      }));
+  }, [modeledLiveListings, propertyType, focusSlug]);
+
   const ratioSeries = useMemo(
     () => [
       {
@@ -97,7 +117,6 @@ export default function ListVsCloseView({
     [sliced]
   );
 
-  // Scatter points across all SF neighborhoods
   const scatterPoints = useMemo(() => {
     return (neighborhoods || [])
       .map((n) => {
@@ -115,7 +134,6 @@ export default function ListVsCloseView({
       .filter(Boolean);
   }, [neighborhoods, propertyType]);
 
-  // Top bidding war neighborhoods vs buyer-leverage neighborhoods
   const rankedByStl = useMemo(() => {
     return (neighborhoods || [])
       .map((n) => {
@@ -200,6 +218,8 @@ export default function ListVsCloseView({
           <TimeSeriesChart
             series={priceSeries}
             spreadBetween={[0, 1]}
+            scatterPoints={livePriceScatter}
+            onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
             height={290}
             yFormat={(v) => fmtCurrency(v, true)}
           />

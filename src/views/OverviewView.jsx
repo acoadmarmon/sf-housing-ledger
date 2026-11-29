@@ -9,6 +9,8 @@ export default function OverviewView({
   summary,
   neighborhoods,
   geo,
+  modeledLiveListings = [],
+  onInspectListing,
   propertyType,
   horizonMonths,
   assumptions,
@@ -293,6 +295,21 @@ export default function OverviewView({
             <TimeSeriesChart
               series={cityTrendSeries}
               spreadBetween={[0, 1]}
+              scatterPoints={modeledLiveListings
+                .filter((l) => propertyType === 'All Residential' || l.propertyType === propertyType)
+                .slice(0, 90)
+                .map((l) => ({
+                  id: l.id,
+                  value: l.likelyClosingPrice,
+                  color: l.matchedSlug === selectedSlug ? '#c84b31' : '#1b6b73',
+                  selected: l.matchedSlug === selectedSlug,
+                  dom: l.dom,
+                  label: l.address,
+                  sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}`,
+                  detail: `Ask ${fmtCurrency(l.listPrice, true)} → Close ${fmtCurrency(l.likelyClosingPrice, true)} · ${l.dom ?? 0}d DOM`,
+                  listing: l,
+                }))}
+              onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
               height={230}
               yFormat={(v) => fmtCurrency(v, true)}
             />

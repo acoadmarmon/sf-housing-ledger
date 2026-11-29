@@ -1,8 +1,14 @@
-import React, { Component, useEffect, useState } from 'react';
+import React, { Component, useEffect, useMemo, useState } from 'react';
 import { SlidersHorizontal, Database } from 'lucide-react';
 import { DASHBOARD_VIEWS } from './registry/views';
 import { PROPERTY_TYPES, TIME_HORIZONS } from './registry/metrics';
 import { DEFAULT_ASSUMPTIONS } from './utils/mortgage';
+import {
+  buildNeighborhoodLookup,
+  matchNeighborhood,
+  modelListingClosing,
+} from './utils/closingModel';
+import ListingModal from './components/ListingModal';
 import {
   loadSummary,
   loadNeighborhoodsIndex,
@@ -47,6 +53,8 @@ export default function App() {
   const [geo, setGeo] = useState(null);
   const [liveDb, setLiveDb] = useState(null);
   const [selectedSlug, setSelectedSlug] = useState('noe-valley');
+  const [inspectedListing, setInspectedListing] = useState(null);
+  const [focusedListingId, setFocusedListingId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -78,6 +86,18 @@ export default function App() {
   const updateAssumptions = (patch) => {
     setAssumptions((prev) => ({ ...prev, ...patch }));
   };
+
+  // Pre-model all active live DB listings once so every chart view can scatter clickable house dots
+  const modeledLiveListings = useMemo(() => {
+    const raw = liveDb?.listings || [];
+    if (!raw.length || !neighborhoods.length) return [];
+    const lookup = buildNeighborhoodLookup(neighborhoods);
+    const rate = liveDb?.dbStats?.rate30 || summary?.mortgageRates?.latest30 || 7.21;
+    return raw.map((item) => {
+      const matched = matchNeighborhood(item.neighborhood, item.zip, lookup);
+      return modelListingClosing(item, matched, summary?.city, rate, assumptions);
+    });
+  }, [liveDb, neighborhoods, summary, assumptions]);
 
   const horizonMonths = TIME_HORIZONS.find((h) => h.id === horizonId)?.months || 60;
   const activeView = DASHBOARD_VIEWS.find((v) => v.id === activeViewId) || DASHBOARD_VIEWS[0];
@@ -281,6 +301,9 @@ export default function App() {
               neighborhoods={neighborhoods}
               geo={geo}
               liveDb={liveDb}
+              modeledLiveListings={modeledLiveListings}
+              onInspectListing={setInspectedListing}
+              focusedListingId={focusedListingId}
               propertyType={propertyType}
               horizonMonths={horizonMonths}
               assumptions={assumptions}
@@ -296,6 +319,17 @@ export default function App() {
           </ViewErrorBoundary>
         )}
       </main>
+
+      <ListingModal
+        listing={inspectedListing}
+        assumptions={assumptions}
+        onClose={() => setInspectedListing(null)}
+        onOpenInLiveTab={(listing) => {
+          setFocusedListingId(listing.id);
+          setInspectedListing(null);
+          setActiveViewId('live-listings');
+        }}
+      />
 
       <footer className="app-footer">
         <div className="app-footer-inner">

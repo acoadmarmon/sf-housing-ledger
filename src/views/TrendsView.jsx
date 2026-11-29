@@ -18,6 +18,8 @@ const TREND_METRICS = [
 export default function TrendsView({
   summary,
   neighborhoods,
+  modeledLiveListings = [],
+  onInspectListing,
   propertyType,
   horizonMonths,
   assumptions,
@@ -31,6 +33,7 @@ export default function TrendsView({
   const [includeCity, setIncludeCity] = useState(true);
   const [metricId, setMetricId] = useState('medianSalePrice');
   const [indexed, setIndexed] = useState(false);
+  const [liveDotMode, setLiveDotMode] = useState('close'); // 'close' | 'ask' | 'off'
   const [addSlug, setAddSlug] = useState('');
   const [detailsMap, setDetailsMap] = useState({});
   const [loading, setLoading] = useState(false);
@@ -88,6 +91,59 @@ export default function TrendsView({
     return pts.map((p) => ({ date: p.date, value: (p.value / base) * 100 }));
   };
 
+  // Build clickable live listing scatter points matching the selected neighborhoods & property type
+  const matchingLive = useMemo(() => {
+    if (liveDotMode === 'off' || !modeledLiveListings.length) return [];
+    const slugColor = new Map(selectedSlugs.map((s, i) => [s, SERIES_COLORS[i % SERIES_COLORS.length]]));
+    return modeledLiveListings
+      .filter((l) => {
+        if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
+        return l.matchedSlug && slugColor.has(l.matchedSlug);
+      })
+      .map((l) => ({
+        listing: l,
+        color: slugColor.get(l.matchedSlug),
+      }));
+  }, [liveDotMode, modeledLiveListings, selectedSlugs, propertyType]);
+
+  const makeScatterPoints = (valuePicker) => {
+    if (indexed || liveDotMode === 'off') return [];
+    return matchingLive
+      .map(({ listing: l, color }) => {
+        const val = valuePicker(l);
+        if (val == null || Number.isNaN(val)) return null;
+        return {
+          id: l.id,
+          value: val,
+          color,
+          dom: l.dom,
+          label: l.address,
+          sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
+          detail: `Ask ${fmtCurrency(l.listPrice, true)} → Close ${fmtCurrency(l.likelyClosingPrice, true)} · ${l.dom ?? 0}d DOM · ${l.signal}`,
+          listing: l,
+        };
+      })
+      .filter(Boolean);
+  };
+
+  const primaryScatter = useMemo(() => {
+    if (metricId === 'medianSalePrice') {
+      return makeScatterPoints((l) => (liveDotMode === 'ask' ? l.listPrice : l.likelyClosingPrice));
+    }
+    if (metricId === 'salePpsf') {
+      return makeScatterPoints((l) => (liveDotMode === 'ask' ? l.listingPpsf : l.likelyClosePpsf));
+    }
+    if (metricId === 'medianDom') {
+      return makeScatterPoints((l) => l.dom);
+    }
+    return [];
+  }, [metricId, matchingLive, indexed, liveDotMode]);
+
+  const zhviScatter = useMemo(
+    () => makeScatterPoints((l) => (liveDotMode === 'ask' ? l.listPrice : l.likelyClosingPrice)),
+    [matchingLive, indexed, liveDotMode]
+  );
+
   // Primary chart series
   const primarySeries = useMemo(() => {
     const out = [];
@@ -115,7 +171,7 @@ export default function TrendsView({
     return out;
   }, [includeCity, summary, propertyType, selectedSlugs, detailsMap, metric, indexed, horizonMonths, ctx]);
 
-  // Secondary panel: Zillow ZHVI long-horizon (2000–2026!)
+  // Secondary panel: Zillow ZHVI long-horizon
   const zhviKey = propertyType === 'Single Family Residential' ? 'sfr' : propertyType === 'Condo/Co-op' ? 'condo' : 'all';
   const zhviSeries = useMemo(() => {
     const out = [];
@@ -137,7 +193,6 @@ export default function TrendsView({
     return out;
   }, [selectedSlugs, detailsMap, zhviKey, horizonMonths, indexed]);
 
-  // Volume & Turnover secondary charts for first selected neighborhood
   const volumeSeries = useMemo(() => {
     return selectedSlugs.map((slug, i) => {
       const nh = detailsMap[slug];
@@ -199,6 +254,17 @@ export default function TrendsView({
                   </option>
                 ))}
             </select>
+            <div className="segmented" role="group" aria-label="Live Listing Dots">
+              <button type="button" className={liveDotMode === 'close' ? 'active' : ''} onClick={() => setLiveDotMode('close')}>
+                Dots: Likely Close
+              </button>
+              <button type="button" className={liveDotMode === 'ask' ? 'active' : ''} onClick={() => setLiveDotMode('ask')}>
+                Ask
+              </button>
+              <button type="button" className={liveDotMode === 'off' ? 'active' : ''} onClick={() => setLiveDotMode('off')}>
+                Off
+              </button>
+            </div>
             <button
               type="button"
               className={`btn btn-sm ${includeCity ? 'btn-ink' : ''}`}
@@ -238,7 +304,9 @@ export default function TrendsView({
             <h3 className="card-title">
               {metric.label} {indexed ? '(Indexed = 100)' : ''}
             </h3>
-            <p className="card-subtitle">{propertyType}</p>
+            <p className="card-subtitle">
+              {propertyType}{primaryScatter.length > 0 ? ` · ${primaryScatter.length} live listings plotted` : ''}
+            </p>
           </div>
           <div className="segmented" role="group" aria-label="Primary Metric">
             {TREND_METRICS.map((id) => (
@@ -256,6 +324,8 @@ export default function TrendsView({
 
         <TimeSeriesChart
           series={primarySeries}
+          scatterPoints={primaryScatter}
+          onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
           height={340}
           yFormat={(v) => (indexed ? `${v.toFixed(0)}` : metric.format(v))}
           referenceLines={indexed ? [{ value: 100, label: 'Start = 100', color: '#76808e' }] : []}
@@ -300,6 +370,8 @@ export default function TrendsView({
         </div>
         <TimeSeriesChart
           series={zhviSeries}
+          scatterPoints={zhviScatter}
+          onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
           height={270}
           yFormat={(v) => (indexed ? `${v.toFixed(0)}` : fmtCurrency(v, true))}
           referenceLines={indexed ? [{ value: 100, label: 'Start = 100', color: '#76808e' }] : []}

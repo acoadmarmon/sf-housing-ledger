@@ -27,6 +27,7 @@ export default function LiveListingsView({
   summary,
   neighborhoods,
   liveDb,
+  focusedListingId,
   propertyType,
   assumptions,
 }) {
@@ -47,7 +48,15 @@ export default function LiveListingsView({
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
 
-  const [selectedListingId, setSelectedListingId] = useState(null);
+  const [selectedListingId, setSelectedListingId] = useState(focusedListingId || null);
+  useEffect(() => {
+    if (focusedListingId) {
+      setSourceMode('db-active');
+      setNhoodFilter('ALL');
+      setSearchText('');
+      setSelectedListingId(focusedListingId);
+    }
+  }, [focusedListingId]);
   const [selectedNhoodHistory, setSelectedNhoodHistory] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [form, setForm] = useState({
@@ -587,7 +596,25 @@ export default function LiveListingsView({
               <TimeSeriesChart
                 series={listingHistoryChart.series}
                 referenceLines={listingHistoryChart.referenceLines}
-                markers={listingHistoryChart.markers}
+                scatterPoints={modeledListings
+                  .filter(
+                    (l) =>
+                      l.matchedSlug === selectedListing.matchedSlug &&
+                      (propertyType === 'All Residential' || l.propertyType === propertyType)
+                  )
+                  .slice(0, 60)
+                  .map((l) => ({
+                    id: l.id,
+                    value: l.likelyClosingPrice,
+                    color: l.id === selectedListing.id ? '#c84b31' : '#32547d',
+                    selected: l.id === selectedListing.id,
+                    dom: l.dom,
+                    label: l.address,
+                    sublabel: `${l.propertyType.replace(' Residential', '')}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}${l.sqft ? ` · ${fmtNumber(l.sqft)}sf` : ''}`,
+                    detail: `Ask ${fmtCurrency(l.listPrice, true)} → Close ${fmtCurrency(l.likelyClosingPrice, true)} · ${l.dom ?? 0}d DOM`,
+                    listing: l,
+                  }))}
+                onScatterClick={(pt) => pt.listing && setSelectedListingId(pt.listing.id)}
                 height={270}
                 yFormat={(v) => fmtCurrency(v, true)}
               />

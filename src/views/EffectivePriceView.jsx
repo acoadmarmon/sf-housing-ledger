@@ -13,6 +13,8 @@ const SENSITIVITY_RATES = [4.0, 5.0, 5.5, 6.0, 6.5, 7.0, 7.21, 7.5, 8.0];
 export default function EffectivePriceView({
   summary,
   neighborhoods,
+  modeledLiveListings = [],
+  onInspectListing,
   propertyType,
   horizonMonths,
   assumptions,
@@ -328,6 +330,24 @@ export default function EffectivePriceView({
           <TimeSeriesChart
             series={nominalVsEffectiveSeries}
             spreadBetween={[0, 1]}
+            scatterPoints={modeledLiveListings
+              .filter((l) => {
+                if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
+                if (focusSlug !== 'SF_CITY' && l.matchedSlug !== focusSlug) return false;
+                return l.rateNormalizedClose != null;
+              })
+              .slice(0, 90)
+              .map((l) => ({
+                id: l.id,
+                value: l.rateNormalizedClose,
+                color: '#c84b31',
+                dom: l.dom,
+                label: l.address,
+                sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}`,
+                detail: `Nominal Close ${fmtCurrency(l.likelyClosingPrice, true)} · Equiv @${assumptions.baselineRatePct}% ${fmtCurrency(l.rateNormalizedClose, true)}`,
+                listing: l,
+              }))}
+            onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
             height={300}
             yFormat={(v) => fmtCurrency(v, true)}
             yRightFormat={(v) => `${v.toFixed(1)}%`}
@@ -346,6 +366,24 @@ export default function EffectivePriceView({
           </div>
           <TimeSeriesChart
             series={monthlySeries}
+            scatterPoints={modeledLiveListings
+              .filter((l) => {
+                if (propertyType !== 'All Residential' && l.propertyType !== propertyType) return false;
+                if (focusSlug !== 'SF_CITY' && l.matchedSlug !== focusSlug) return false;
+                return l.monthlyAtClose?.total != null;
+              })
+              .slice(0, 90)
+              .map((l) => ({
+                id: l.id,
+                value: l.monthlyAtClose.total,
+                color: '#c84b31',
+                dom: l.dom,
+                label: l.address,
+                sublabel: `${l.matchedNeighborhoodName}${l.beds ? ` · ${l.beds}bd/${l.baths || '?'}ba` : ''}`,
+                detail: `Likely Close ${fmtCurrency(l.likelyClosingPrice, true)} · ${fmtCurrency(l.monthlyAtClose.total)}/mo`,
+                listing: l,
+              }))}
+            onScatterClick={(pt) => pt.listing && onInspectListing?.(pt.listing)}
             height={300}
             yFormat={(v) => `${fmtCurrency(v, true)}/m`}
             yRightFormat={(v) => `${v.toFixed(1)}%`}
