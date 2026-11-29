@@ -78,6 +78,12 @@ export default function App() {
   const switchMarket = (nextId) => {
     if (nextId === marketId || !MARKETS[nextId]) return;
     const nextMarket = MARKETS[nextId];
+    setLoading(true);
+    setLoadError('');
+    setSummary(null);
+    setNeighborhoods([]);
+    setGeo(null);
+    setLiveDb(null);
     setMarketId(nextId);
     setSelectedSlug(nextMarket.defaultSelectedSlug);
     setInspectedListing(null);
